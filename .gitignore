@@ -3,4 +3,6 @@ database.db
 cpig_database.db
 hot-config.json
 __pycache__
+build/*
+src/photo_tools.egg-info
 *.log
