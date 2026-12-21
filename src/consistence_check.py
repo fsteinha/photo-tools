@@ -2,8 +2,15 @@
 import argparse
 import argcomplete
 
-from cpigdb import CPigDb
-from config import Config
+from lib.cpigdb import CPigDb
+from lib.config import Config
+from lib.logger import get_logger
+
+FUNCTION_NAME = "consistence_check"
+
+
+def log(message, severity="info"):
+    get_logger().log(message, severity=severity, source=FUNCTION_NAME)
 
 # Library functions
 
@@ -13,47 +20,47 @@ def get_stats(db:CPigDb, b_info:bool = True, b_verbose:bool = False):
     d_stats = db.get_stats()
     if not d_stats:
         if b_info:
-            print("Failed to retrieve statistics.")
+            log("Failed to retrieve statistics.", severity="error")
         return {}
     # print beauty d_stats
     if b_info:
         for key, value in d_stats.items():
-            print(f"{key}: {value}")
+            log(f"{key}: {value}", severity="info")
     return d_stats
 
 def get_unregistered_files(db:CPigDb, b_info = True, b_verbose = False):
     unregistered_files = db.get_unregistered_files()
     if not unregistered_files:
         if b_info:
-            print("No unregistered files found.")
+            log("No unregistered files found.", severity="info")
         return []
     
     # print info unregistered files
     if b_info:
-        print(f"{len(unregistered_files)} unregistered files found.")
+        log(f"{len(unregistered_files)} unregistered files found.", severity="warning")
         
     if b_verbose:
         if unregistered_files:
-            print("Unregistered files:")
+            log("Unregistered files:", severity="info")
             for file in unregistered_files:
-                print(f" - {file}")
+                log(f" - {file}", severity="debug")
         else:
-            print("No unregistered files found.")
+            log("No unregistered files found.", severity="info")
     return unregistered_files
 
 def get_double_files(db:CPigDb, b_info= True, b_verbose = False):
     double_files = db.find_doubles_by_md5()
     if not double_files:
         if b_info:
-            print("No double files found.")
+            log("No double files found.", severity="info")
         return []
     
     if b_info:
-        print (f"{len(double_files)} double files found.")
+        log(f"{len(double_files)} double files found.", severity="warning")
     
     if b_verbose:
         for file in double_files:
-            print(f"{file}")
+            log(str(file), severity="debug")
             
     return double_files
 
@@ -61,24 +68,28 @@ def delete_double_files(db:CPigDb, b_info= True, b_verbose = False):
     double_files = db.find_doubles_by_md5()
     if not double_files:
         if b_info:
-            print("No double files found.")
+            log("No double files found.", severity="info")
         return []
     
-    count_double_files = len(double_files)
+    count_double_files = sum(len(paths) - 1 for _, paths in double_files if paths)
     if b_info:
-        print (f"{count_double_files} double files found.")
+        log(f"{count_double_files} double files found.", severity="warning")
     
     deleted_files = 0
     for file_found in double_files:
         md5 = file_found[0]
-        file_to_delete = file_found[1][0]
-        for double_file in file_found[1]:
-            if len(double_file) > len(file_to_delete):
-                file_to_delete = double_file
-        if b_verbose:
+        paths = file_found[1]
+        if not paths:
+            continue
+        # keep the first-registered path, delete the rest
+        keep = paths[0]
+        for path in paths:
+            if path == keep:
+                continue
             deleted_files += 1
-            print (f"Delete file({deleted_files}/{count_double_files}): {file_to_delete} with md5: {md5}")
-            db.delete_file_entry(md5,double_file)
+            log(f"Delete file({deleted_files}/{count_double_files}): {path} with md5: {md5}", severity="warning")
+            if not db.delete_file_entry(md5, path):
+                log(f"Failed to delete entry: {path}", severity="error")
 
 # script functions
 
@@ -87,16 +98,17 @@ def main():
     
     # Handle configuration
     config = Config(args.config)
+    config.ensure_file()
 
     db = CPigDb(config.get_db_path())
     if db.get_error() != db.ERROR_STAT_NONE:
-        print(f"Error opening database: {db.get_error()}")
+        log(f"Error opening database: {db.get_error()}", severity="error")
         return
     
     if not db.consistency_check():
-        print(f"Database consistency check failed {db.get_error()}.")
+        log(f"Database consistency check failed {db.get_error()}.", severity="error")
     else:
-        print("Database is consistent.")
+        log("Database is consistent.", severity="success")
     
     if args.get_stats:
         get_stats(db, b_verbose=args.verbose)
@@ -118,7 +130,7 @@ def parse_args():
     parser.add_argument("--get-unregistered-files", action="store_true", help="Get unregistered files.") 
     parser.add_argument("--check-doubles", action="store_true", help="Check for doubles") 
     parser.add_argument("--delete-doubles", action="store_true", help="Generate a delete script for doubles") 
-    parser.add_argument('--config', default=Config.VAL_DEFAULT_CONFIG_PATH, type=str, help='Path to configuration file')
+    parser.add_argument('--config', default=Config.default_config_path(), type=str, help='Path to configuration file')
     
     argcomplete.autocomplete(parser)
     return parser.parse_args()

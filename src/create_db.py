@@ -1,28 +1,59 @@
 #!/usr/bin/env python3
 import argparse
 import argcomplete
+import os
+import sqlite3
 
 from lib.cpigdb import CPigDb
 from lib.config import Config
+from lib.logger import get_logger
+
+FUNCTION_NAME = "create_db"
+
+
+def log(message, severity="info"):
+    get_logger().log(message, severity=severity, source=FUNCTION_NAME)
+
+SCHEMA = """CREATE TABLE IF NOT EXISTS images (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    md5_hash TEXT,
+    image_hash TEXT,
+    path TEXT UNIQUE
+)"""
 
 
 def main():
     args = get_args()
     config = Config(args.config)
+    config.ensure_file()
     db_path = config.get_db_path()
-    db = CPigDb(db_path)
-    db.create_database()
-    if db.get_error() == db.ERROR_STAT_NONE:
-        print(f"Database created successfully at {db_path}.")
+
+    if os.path.exists(db_path) and os.path.getsize(db_path) >= 100:
+        db = CPigDb(db_path)
+        db.create_database()
+        error = db.get_error()
     else:
-        print(f"Failed to create database. Error: {db.get_error()}")
-        
+        conn = sqlite3.connect(db_path)
+        try:
+            with conn:
+                conn.execute(SCHEMA)
+        finally:
+            conn.close()
+        error = CPigDb.ERROR_STAT_NONE
+
+    if error == CPigDb.ERROR_STAT_NONE:
+        log(f"Database created successfully at {db_path}.", severity="success")
+    else:
+        log(f"Failed to create database. Error: {error}", severity="error")
+
+
 def get_args():
-    parser = argparse.ArgumentParser(description="Photo Tools Consistency Check")
-    parser.add_argument('--config', default=Config.VAL_DEFAULT_CONFIG_PATH, type=str, help='Path to configuration file (default: %(default)s)')
+    parser = argparse.ArgumentParser(description="Create the Photo Tools database.")
+    parser.add_argument('--config', default=Config.default_config_path(), type=str, help='Path to configuration file (default: %(default)s)')
 
     argcomplete.autocomplete(parser)
     return parser.parse_args()
+
 
 if __name__ == "__main__":
     main()

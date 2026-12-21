@@ -112,8 +112,9 @@ class CImageExif:
         
 class CImageDatetime:
     """Class to handle image datetime extraction from EXIF."""
-    def __init__(self, exif: CImageExif):
-        self.exif_data = exif.exif_data
+    def __init__(self, exif):
+        data = exif.exif_data if hasattr(exif, "exif_data") else exif
+        self.exif_data = data if isinstance(data, dict) else {}
         self.date_time = self._get_creation_time()
         self.year = self._get_year()
         self.month = self._get_month()
@@ -124,19 +125,19 @@ class CImageDatetime:
 
     def _get_year(self) -> Union[str, None]:
         """Extract year from creation time."""
-        return self.date_time[0:4]
+        return self.date_time[0:4] if self.date_time else None
     
     def _get_month(self) -> Union[str, None]:
         """Extract month from creation time."""
-        return self.date_time[5:7]
+        return self.date_time[5:7] if self.date_time else None
     
     def _get_day(self) -> Union[str, None]:
         """Extract day from creation time."""
-        return self.date_time[8:10]
+        return self.date_time[8:10] if self.date_time else None
             
     def _get_time(self) -> Union[str, None]:
         """Extract time from creation time."""
-        return self.date_time[11:19]
+        return self.date_time[11:19] if self.date_time else None
     
     def _get_creation_time(self) -> Union[str, None]:
         """Get the creation time from EXIF data."""
@@ -164,6 +165,8 @@ class CImage:
             raise ValueError(f"Could not compute hashes for {file_path}.")
         self.exif_data = CImageExif(self.file_path)
         self.creation_time = CImageDatetime(self.exif_data)
+        if not self.creation_time.date_time:
+            raise ValueError(f"No creation time found in EXIF data for {file_path}")
         
     def copy_to_new_path(self, new_path: str) -> bool:
         """Copy image to a new path based on creation time. 

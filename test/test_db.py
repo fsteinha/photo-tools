@@ -1,0 +1,163 @@
+"""Unit tests for src/lib/cpigdb.py."""
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import make_jpeg
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from lib.cpigdb import CPigDb
+
+
+def _md5_from_db(db):
+    import sqlite3
+    conn = sqlite3.connect(db.file_name)
+    try:
+        return conn.execute("SELECT md5_hash FROM images LIMIT 1").fetchone()[0]
+    finally:
+        conn.close()
+@pytest.fixture
+def fresh_db(tmp_path):
+    db_path = tmp_path / "cpig_database.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "md5_hash TEXT, image_hash TEXT, path TEXT UNIQUE)"
+        )
+    conn.close()
+    return CPigDb(str(db_path))
+
+
+def test_create_database(tmp_path):
+    db_path = tmp_path / "new.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, md5_hash TEXT, image_hash TEXT, path TEXT UNIQUE)")
+        conn.execute("INSERT INTO images (md5_hash, image_hash, path) VALUES ('x', 'y', 'z')")
+        conn.execute("SELECT count(*) FROM images")
+    conn.close()
+    db = CPigDb(str(db_path))
+    db.create_database()
+    assert db.get_error() == CPigDb.ERROR_STAT_NONE
+    assert db_path.exists()
+
+
+def test_missing_db_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        CPigDb(str(tmp_path / "nope.db"))
+
+
+def test_insert_image_and_duplicate_skip(fresh_db, tmp_path):
+    photo = tmp_path / "one.jpg"
+    make_jpeg(photo, "2023:05:17 10:30:45", "red")
+    assert fresh_db.insert_image(str(photo)) is True
+    assert fresh_db.insert_image(str(photo)) is False  # duplicate skipped
+
+
+def test_insert_unsupported_extension(fresh_db, tmp_path):
+    f = tmp_path / "x.txt"
+    f.write_text("nope")
+    assert fresh_db.insert_image(str(f)) is False
+
+
+def test_find_doubles_by_md5(fresh_db, tmp_path):
+    photo = tmp_path / "one.jpg"
+    make_jpeg(photo, "2023:05:17 10:30:45", "red")
+    assert fresh_db.insert_image(str(photo)) is True
+    other = tmp_path / "other.jpg"
+    # copy bytes so MD5 matches but path differs
+    other.write_bytes(photo.read_bytes())
+    # insert bypassing the duplicate check
+    with sqlite3.connect(fresh_db.file_name) as conn:
+        conn.execute(
+            "INSERT INTO images (md5_hash, image_hash, path) "
+            "VALUES (?, ?, ?)",
+            (_md5_from_db(fresh_db), "somehash", "2023/2023-05/other.jpg"),
+        )
+    conn.close()
+    doubles = fresh_db.find_doubles_by_md5()
+    assert len(doubles) == 1
+    md5, paths = doubles[0]
+    assert len(paths) == 2
+
+
+def test_duplicate_group_keeps_first_path_and_deletes_rest(fresh_db, tmp_path):
+    photo = tmp_path / "one.jpg"
+    make_jpeg(photo, "2023:05:17 10:30:45", "red")
+    assert fresh_db.insert_image(str(photo)) is True
+    md5 = _md5_from_db(fresh_db)
+    other = tmp_path / "other.jpg"
+    other.write_bytes(photo.read_bytes())
+    with sqlite3.connect(fresh_db.file_name) as conn:
+        conn.execute(
+            "INSERT INTO images (md5_hash, image_hash, path) VALUES (?, ?, ?)",
+            (md5, "samehash", "2023/2023-05/other.jpg"),
+        )
+    conn.close()
+    doubles = fresh_db.find_doubles_by_md5()
+    _, paths = doubles[0]
+    keep = paths[0]
+    for path in paths:
+        if path == keep:
+            continue
+        assert fresh_db.delete_file_entry(md5, path) is True
+    assert fresh_db.find_doubles_by_md5() == []
+
+
+def test_delete_file_entry_removes_row(fresh_db, tmp_path):
+    photo = tmp_path / "one.jpg"
+    make_jpeg(photo, "2023:05:17 10:30:45", "red")
+    fresh_db.insert_image(str(photo))
+    md5 = _md5_from_db(fresh_db)
+    with sqlite3.connect(fresh_db.file_name) as conn:
+        stored = conn.execute("SELECT path FROM images LIMIT 1").fetchone()[0]
+    conn.close()
+    assert fresh_db.delete_file_entry(md5, stored) is True
+    assert fresh_db.find_photo_by_md5(md5) == []
+
+
+def test_find_photo_by_md5(fresh_db, tmp_path):
+    photo = tmp_path / "one.jpg"
+    make_jpeg(photo, "2023:05:17 10:30:45", "red")
+    fresh_db.insert_image(str(photo))
+    md5 = _md5_from_db(fresh_db)
+    found = fresh_db.find_photo_by_md5(md5)
+    assert len(found) == 1
+    path, _ = found[0]
+    assert path.startswith("2023/2023-05/")
+    assert path.endswith(".jpg")
+
+
+def test_is_image_in_db_by_md5(fresh_db, tmp_path):
+    photo = tmp_path / "one.jpg"
+    make_jpeg(photo, "2023:05:17 10:30:45", "red")
+    fresh_db.insert_image(str(photo))
+    md5 = _md5_from_db(fresh_db)
+    assert fresh_db.is_image_in_db_by_md5(md5) is True
+    assert fresh_db.is_image_in_db_by_md5("0" * 32) is False
+
+
+def test_consistency_check_lost_files(fresh_db, tmp_path):
+    photo = tmp_path / "one.jpg"
+    make_jpeg(photo, "2023:05:17 10:30:45", "red")
+    fresh_db.insert_image(str(photo))
+    # remove the copied file to simulate a lost file
+    with sqlite3.connect(fresh_db.file_name) as conn:
+        row = conn.execute("SELECT path FROM images LIMIT 1").fetchone()
+        stored = row[0]
+    conn.close()
+    os.remove(Path(fresh_db.db_path).parent / stored)
+    assert fresh_db.consistency_check() is False
+
+
+def test_get_stats_counts(fresh_db, tmp_path):
+    photo = tmp_path / "one.jpg"
+    make_jpeg(photo, "2023:05:17 10:30:45", "red")
+    fresh_db.insert_image(str(photo))
+    stats = fresh_db.get_stats()
+    assert stats["total_images"] == 1
+    assert stats["images_with_md5"] == 1
+    assert stats["images_with_both_hashes"] == 1

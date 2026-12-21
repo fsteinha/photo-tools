@@ -6,3 +6,9 @@ __pycache__
 build/*
 src/photo_tools.egg-info
 *.log
+test/reports/
+.pytest_cache/
+htmlcov/
+coverage.xml
+.coverage
+
