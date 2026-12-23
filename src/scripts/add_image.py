@@ -3,6 +3,12 @@ import argparse
 import argcomplete
 import os
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
 from lib.cpigdb import CPigDb
 from lib.config import Config
 from lib.logger import get_logger

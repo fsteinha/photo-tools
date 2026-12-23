@@ -14,9 +14,10 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SRC = PROJECT_ROOT / "src"
+SCRIPTS_DIR = SRC / "scripts"
 PYTHON = sys.executable  # interpreter running pytest (venv python)
 
-# make the src/ library importable in-process (scripts are top-level modules)
+# make the src/ library importable in-process (scripts live in src/scripts)
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
@@ -75,7 +76,7 @@ def db_workspace(workspace):
 def run_script(script, *args, cwd=None):
     """Run a src script in a subprocess (CLI smoke test)."""
     return subprocess.run(
-        [PYTHON, str(SRC / script), *args],
+        [PYTHON, str(SCRIPTS_DIR / script), *args],
         cwd=cwd or PROJECT_ROOT,
         capture_output=True,
         text=True,

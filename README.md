@@ -4,7 +4,7 @@ Photo Tools is a lightweight Python utility suite for managing photos, validatin
 
 ## Overview
 
-The project is organized into several scripts under `src/` and a small supporting library under `src/lib/`.
+The project is organized into several scripts under `src/scripts/` and a small supporting library under `src/lib/`.
 
 Key capabilities:
 - Create and use a SQLite image database
@@ -58,7 +58,7 @@ Default settings from `src/lib/config.py`:
 - `image_extensions`: file extensions treated as images.
 
 You can point a script at a different config file with `--config` (e.g.
-`python3 src/add_image.py --dir ./photos --config /path/to/config.json`).
+`python3 src/scripts/add_image.py --dir ./photos --config /path/to/config.json`).
 
 The configuration can be created explicitly with:
 
@@ -72,7 +72,7 @@ python3 src/lib/config.py --create --db-path /path/to/database.db
 
 This project currently provides a command-line interface only. There is no graphical user interface.
 
-The CLI is exposed through several launchable scripts in `src/`.
+The CLI is exposed through several launchable scripts in `src/scripts/`.
 
 ### General CLI behavior
 
@@ -86,7 +86,7 @@ The CLI is exposed through several launchable scripts in `src/`.
 ### Create database
 
 ```bash
-python3 src/create_db.py
+python3 src/scripts/create_db.py
 ```
 
 Works without a config file too (falls back to the default database path `./cpig_database.db`).
@@ -96,19 +96,19 @@ Works without a config file too (falls back to the default database path `./cpig
 Add a single image:
 
 ```bash
-python3 src/add_image.py --photo /path/to/image.jpg
+python3 src/scripts/add_image.py --photo /path/to/image.jpg
 ```
 
 Add all files from a directory recursively:
 
 ```bash
-python3 src/add_image.py --dir /path/to/directory
+python3 src/scripts/add_image.py --dir /path/to/directory
 ```
 
 Dry run mode (no filesystem or database changes):
 
 ```bash
-python3 src/add_image.py --dir /path/to/directory --dryrun
+python3 src/scripts/add_image.py --dir /path/to/directory --dryrun
 ```
 
 `add_image.py` logs every entry (including skipped images, with the reason) to the shared log file `photo-tools.log` and to stdout. Skipped images are summarized and logged with the reason (e.g. missing EXIF or already registered).
@@ -116,7 +116,7 @@ python3 src/add_image.py --dir /path/to/directory --dryrun
 Tags can be stored alongside the image:
 
 ```bash
-python3 src/add_image.py --dir /path/to/directory --tags family,beach
+python3 src/scripts/add_image.py --dir /path/to/directory --tags family,beach
 ```
 
 `add_image.py` refuses to run against a database whose schema is out of date (see below).
@@ -124,7 +124,7 @@ python3 src/add_image.py --dir /path/to/directory --tags family,beach
 ### Check database consistency
 
 ```bash
-python3 src/consistence_check.py --get-stats --check-doubles
+python3 src/scripts/consistence_check.py --get-stats --check-doubles
 ```
 
 Uses the same config as `add_image.py` (falls back to defaults when missing).
@@ -140,10 +140,10 @@ Available options:
 ### Search images
 
 ```bash
-python3 src/search_images.py --config ./.cpig_config.json
-python3 src/search_images.py --date 2023-05-17 --config ./.cpig_config.json
-python3 src/search_images.py --from 2023-01-01 --to 2023-12-31 --config ./.cpig_config.json
-python3 src/search_images.py --tags family,beach --config ./.cpig_config.json
+python3 src/scripts/search_images.py --config ./.cpig_config.json
+python3 src/scripts/search_images.py --date 2023-05-17 --config ./.cpig_config.json
+python3 src/scripts/search_images.py --from 2023-01-01 --to 2023-12-31 --config ./.cpig_config.json
+python3 src/scripts/search_images.py --tags family,beach --config ./.cpig_config.json
 ```
 
 Prints one image path per line. Dates come from the EXIF creation time (`creation_date`, `YYYY-MM-DD`); rows without EXIF are excluded from date searches. Tag searches require all given tags to be present (AND match).
@@ -151,8 +151,8 @@ Prints one image path per line. Dates come from the EXIF creation time (`creatio
 ### Set tags
 
 ```bash
-python3 src/set_tags.py --id 5 --tags family,vacation --config ./.cpig_config.json
-python3 src/set_tags.py --name 2023_05_17__10_30_45 --tags vacation --config ./.cpig_config.json
+python3 src/scripts/set_tags.py --id 5 --tags family,vacation --config ./.cpig_config.json
+python3 src/scripts/set_tags.py --name 2023_05_17__10_30_45 --tags vacation --config ./.cpig_config.json
 ```
 
 Looks up the image by DB row ID (`--id`) or by its filename stem (`--name`, e.g. `2023_05_17__10_30_45`).
@@ -231,11 +231,11 @@ installed by `install.sh` into the virtualenv.
 
 ## Project structure
 
-- `src/add_image.py`
-- `src/consistence_check.py`
-- `src/create_db.py`
-- `src/search_images.py`
-- `src/set_tags.py`
+- `src/scripts/add_image.py`
+- `src/scripts/consistence_check.py`
+- `src/scripts/create_db.py`
+- `src/scripts/search_images.py`
+- `src/scripts/set_tags.py`
 - `src/lib/config.py`
 - `src/lib/version.py`
 - `src/lib/cpigdb.py`
