@@ -26,7 +26,7 @@ def fresh_db(tmp_path):
     with sqlite3.connect(db_path) as conn:
         conn.execute(
             "CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-            "md5_hash TEXT, image_hash TEXT, path TEXT UNIQUE)"
+            "md5_hash TEXT, image_hash TEXT, path TEXT UNIQUE, creation_date TEXT, tags TEXT)"
         )
     conn.close()
     return CPigDb(str(db_path))
@@ -35,7 +35,7 @@ def fresh_db(tmp_path):
 def test_create_database(tmp_path):
     db_path = tmp_path / "new.db"
     with sqlite3.connect(db_path) as conn:
-        conn.execute("CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, md5_hash TEXT, image_hash TEXT, path TEXT UNIQUE)")
+        conn.execute("CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, md5_hash TEXT, image_hash TEXT, path TEXT UNIQUE, creation_date TEXT, tags TEXT)")
         conn.execute("INSERT INTO images (md5_hash, image_hash, path) VALUES ('x', 'y', 'z')")
         conn.execute("SELECT count(*) FROM images")
     conn.close()

@@ -57,7 +57,9 @@ def db_workspace(workspace):
             "id INTEGER PRIMARY KEY AUTOINCREMENT,"
             "md5_hash TEXT,"
             "image_hash TEXT,"
-            "path TEXT UNIQUE"
+            "path TEXT UNIQUE,"
+            "creation_date TEXT,"
+            "tags TEXT"
             ")"
         )
 

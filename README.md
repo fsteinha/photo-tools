@@ -12,6 +12,9 @@ Key capabilities:
 - Check database consistency for unregistered or missing files
 - Detect duplicate images using MD5
 - Add single images or entire directories to the database (EXIF-based sorting into `YYYY/YYYY-MM/` happens automatically on insert)
+- Search images by creation date or by tags
+- Store comma-separated tags per image
+- Track the database schema version (currently 1.0) and repair out-dated databases
 
 ## Requirements
 
@@ -110,6 +113,14 @@ python3 src/add_image.py --dir /path/to/directory --dryrun
 
 `add_image.py` logs every entry (including skipped images, with the reason) to the shared log file `photo-tools.log` and to stdout. Skipped images are summarized and logged with the reason (e.g. missing EXIF or already registered).
 
+Tags can be stored alongside the image:
+
+```bash
+python3 src/add_image.py --dir /path/to/directory --tags family,beach
+```
+
+`add_image.py` refuses to run against a database whose schema is out of date (see below).
+
 ### Check database consistency
 
 ```bash
@@ -123,17 +134,41 @@ Available options:
 - `--get-unregistered-files`: list files in the directory that are not registered in the database
 - `--check-doubles`: detect duplicate images by MD5
 - `--delete-doubles`: delete duplicate entries and their files (keeps the first-registered path, deletes the rest)
+- `--repair`: bring the database schema up to the current stand (creates the metadata table, adds missing columns, sets the version)
 - `-v/--verbose`: print more details
+
+### Search images
+
+```bash
+python3 src/search_images.py --config ./.cpig_config.json
+python3 src/search_images.py --date 2023-05-17 --config ./.cpig_config.json
+python3 src/search_images.py --from 2023-01-01 --to 2023-12-31 --config ./.cpig_config.json
+python3 src/search_images.py --tags family,beach --config ./.cpig_config.json
+```
+
+Prints one image path per line. Dates come from the EXIF creation time (`creation_date`, `YYYY-MM-DD`); rows without EXIF are excluded from date searches. Tag searches require all given tags to be present (AND match).
+
+### Set tags
+
+```bash
+python3 src/set_tags.py --id 5 --tags family,vacation --config ./.cpig_config.json
+python3 src/set_tags.py --name 2023_05_17__10_30_45 --tags vacation --config ./.cpig_config.json
+```
+
+Looks up the image by DB row ID (`--id`) or by its filename stem (`--name`, e.g. `2023_05_17__10_30_45`).
 
 ## Architecture
 
 ### `src/lib/cpigdb.py`
 
 The central database class `CPigDb` manages:
-- an `images` table with `md5_hash`, `image_hash`, and `path`
+- an `images` table with `md5_hash`, `image_hash`, `path`, `creation_date` and `tags`
 - consistency checks for unregistered and missing files
 - duplicate detection via MD5
 - inserting images into the database
+- date/tag search (`search_images`)
+- tag management (`set_tags`)
+- schema version check / repair (`get_schema_status`, `repair_schema`)
 
 ### `src/lib/image.py`
 
@@ -149,6 +184,10 @@ Handles configuration for the database path and allowed image extensions (single
 ### `src/lib/logger.py`
 
 Central singleton logger (`Logger`, deriving from `logging.Logger`) used by every module. Each module defines a global `FUNCTION_NAME` (e.g. `add_image`, `create_db`) and logs via a module-level `log()` helper, so every entry carries the producing module's name. Entries are written to stdout (colored: error red, warning yellow, debug blue, info white, success green) and to the shared log file `photo-tools.log` (plain text, with timestamp). Log entries are built via `LogEntry` subclasses (`DebugEntry`, `InfoEntry`, `SuccessEntry`, `WarningEntry`, `ErrorEntry`).
+
+### `src/lib/version.py`
+
+Holds the current database schema version (`CURRENT_VERSION = "1.0"`) and helpers to read and compare it. Every script imports it: the consistency check verifies the schema (columns + metadata table), `--repair` migrates an out-dated database, and `add_image` aborts against an out-dated database.
 
 ### `src/lib/notification.py`
 
@@ -188,13 +227,17 @@ installed by `install.sh` into the virtualenv.
 - The scripts are partially prototype code and may contain issues.
 - Images without EXIF creation time are skipped by `add_image.py` (no target directory/file can be derived); they are logged as warnings with the reason.
 - The database is created by default at `./cpig_database.db`.
+- The database schema is versioned starting at `1.0`. Running `consistence_check.py` without `--repair` against an out-dated database prints the issues and leaves the check as failed; `add_image.py` aborts in that case. Use `consistence_check.py --repair` to bring the database up to stand.
 
 ## Project structure
 
 - `src/add_image.py`
 - `src/consistence_check.py`
 - `src/create_db.py`
+- `src/search_images.py`
+- `src/set_tags.py`
 - `src/lib/config.py`
+- `src/lib/version.py`
 - `src/lib/cpigdb.py`
 - `src/lib/csingleton.py`
 - `src/lib/image.py`

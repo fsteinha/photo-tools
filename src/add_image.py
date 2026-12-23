@@ -16,8 +16,8 @@ def log(message, severity="info"):
 
 
 # library functions
-def add_image(db: CPigDb, image_file_path: str, dryrun: bool = False) -> bool:
-    return db.insert_image(str(image_file_path), dryrun=dryrun)
+def add_image(db: CPigDb, image_file_path: str, dryrun: bool = False, tags=None) -> bool:
+    return db.insert_image(str(image_file_path), dryrun=dryrun, tags=tags)
 
 
 # ############################################################################
@@ -30,6 +30,16 @@ def main():
     config.print_config()
     db_path = config.get_db_path()
     db = CPigDb(db_path)
+
+    tags = None
+    if args.tags:
+        tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+
+    schema_status = db.get_schema_status()
+    if not schema_status["ok"]:
+        log(f"Database schema is outdated: {'; '.join(schema_status['issues'])}", severity="error")
+        log("Run consistence_check.py --repair to bring the database up to stand.", severity="error")
+        exit(1)
     if not db.consistency_check():
         log("Consistency check failed.", severity="error")
         db.diagnose(b_print=True)
@@ -40,7 +50,7 @@ def main():
 
     if args.photo:
         file_path = os.path.abspath(args.photo)
-        if add_image(db, file_path, args.dryrun):
+        if add_image(db, file_path, args.dryrun, tags=tags):
             log(f"Photo added successfully: {args.photo}", severity="success")
             added.append(file_path)
         else:
@@ -53,7 +63,7 @@ def main():
             for file in files:
                 file_path = os.path.join(root, file)
                 file_path = os.path.abspath(file_path)
-                if add_image(db, file_path, args.dryrun):
+                if add_image(db, file_path, args.dryrun, tags=tags):
                     log(f"Photo added successfully: {file_path}", severity="success")
                     added.append(file_path)
                 else:
@@ -74,6 +84,7 @@ def parse_args():
     parser.add_argument("--dir", help="Path to the directory containing photos.")
     parser.add_argument('--config', default=Config.default_config_path(), type=str, help='Path to configuration file')
     parser.add_argument('--dryrun', action='store_true', help='Perform a dry run without making any changes to the database')
+    parser.add_argument('--tags', type=str, default=None, help='Comma-separated tags to store for added images')
     argcomplete.autocomplete(parser)
     return parser.parse_args()
 

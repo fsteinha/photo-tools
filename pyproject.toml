@@ -15,8 +15,10 @@ dependencies = [
 
 [project.scripts]
 photo-add-image = "add_image:main"
+photo-search-images = "search_images:main"
+photo-set-tags = "set_tags:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["add_image", "consistence_check", "create_db"]
+py-modules = ["add_image", "consistence_check", "create_db", "search_images", "set_tags"]
 packages = ["lib"]

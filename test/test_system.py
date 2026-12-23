@@ -188,3 +188,59 @@ def test_dryrun_changes_nothing(system_workspace):
     assert _db_rows(system_workspace) == []
     assert not (system_workspace / "2023").exists()
     assert not (system_workspace / "2024").exists()
+
+
+def test_search_and_set_tags_cli(system_workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+
+    r = run_script("add_image.py", "--dir", "./photos", "--tags", "family,2023",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+
+    # search by exact date: only the 2023-05-17 shot
+    r = run_script("search_images.py", "--date", "2023-05-17",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "2023_05_17" in r.stdout, r.stdout
+    assert "2023_05_18" not in r.stdout, r.stdout
+
+    # search by tag
+    r = run_script("search_images.py", "--tags", "family",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "4 images found" in r.stdout, r.stdout
+
+    # set_tags by filename stem, then re-search
+    r = run_script("set_tags.py", "--name", "2023_05_18__11_00_00",
+                   "--tags", "vacation",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    r = run_script("search_images.py", "--tags", "vacation",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "2023_05_18" in r.stdout, r.stdout
+
+
+def test_add_image_aborts_on_outdated_schema(system_workspace):
+    # build a legacy (pre-1.0) database by hand
+    conn = sqlite3.connect(system_workspace / "cpig_database.db")
+    conn.execute(
+        "CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "md5_hash TEXT, image_hash TEXT, path TEXT UNIQUE)"
+    )
+    conn.commit()
+    conn.close()
+    config = system_workspace / ".cpig_config.json"
+    config.write_text('{"db_path": "./cpig_database.db", "image_extensions": [".jpg"]}')
+
+    r = run_script("add_image.py", "--dir", "./photos",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode != 0, r.stdout
+    assert "schema is outdated" in r.stdout.lower(), r.stdout
+
+    # repair then add works
+    r = run_script("consistence_check.py", "--repair",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "repaired" in r.stdout.lower(), r.stdout

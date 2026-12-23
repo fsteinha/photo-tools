@@ -7,12 +7,15 @@ import inspect
 
 from .image import CImage
 from .notification import Notification
+from . import version as schema_version
 
 class CPigDb:
     # class constants
     KEY_MD5 = "md5_hash"
     KEY_IMAGE = "image_hash"
-    KEY_PATH = "path" 
+    KEY_PATH = "path"
+    KEY_CREATION_DATE = "creation_date"
+    KEY_TAGS = "tags"
     
     VALUE_NONE = "None"
 
@@ -29,6 +32,9 @@ class CPigDb:
     ERROR_HASH_COMPUTE_IMAGE = "ERROR_HASH_COMPUTE_IMAGE"
     
     IMAGE_EXTERNSIONS_DEFAULT = [".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tiff"]
+
+    # columns the current schema requires in the images table
+    REQUIRED_COLUMNS = ["creation_date", "tags"]
     
 
     @contextmanager
@@ -75,9 +81,96 @@ class CPigDb:
         try:
             with self._connect() as conn:
                 self._create_table(conn)
+                self._create_metadata_table(conn)
+                self._set_db_version(conn)
                 self.d_error[self.ERROR_DB_NOT_FOUND] = None  # Fehler zurücksetzen
         except sqlite3.DatabaseError:
             self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
+
+    def _create_metadata_table(self, conn):
+        """Create the metadata table if it does not exist."""
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {schema_version.TABLE_METADATA} ("
+            "key TEXT PRIMARY KEY,"
+            "value TEXT"
+            ")"
+        )
+
+    def _set_db_version(self, conn, version: str = None):
+        """Write the schema version into the metadata table."""
+        conn.execute(
+            f"INSERT OR REPLACE INTO {schema_version.TABLE_METADATA} (key, value) VALUES (?, ?)",
+            (schema_version.KEY_DB_VERSION, version or schema_version.CURRENT_VERSION),
+        )
+
+    def get_db_version(self):
+        """Return the stored db_version (or None)."""
+        try:
+            with self._connect() as conn:
+                return schema_version.get_db_version(conn)
+        except sqlite3.DatabaseError:
+            return None
+
+    def _table_columns(self, conn):
+        """Return the set of column names currently present in the images table."""
+        cursor = conn.execute("PRAGMA table_info(images)")
+        return {row[1] for row in cursor.fetchall()}
+
+    def get_schema_status(self) -> dict:
+        """Report whether the schema is at the current stand.
+
+        Returns a dict with ``ok`` (bool) and ``issues`` (list of strings).
+        """
+        issues = []
+        try:
+            with self._connect() as conn:
+                version = schema_version.get_db_version(conn)
+                if version is None:
+                    issues.append("metadata table missing or empty")
+                elif version != schema_version.CURRENT_VERSION:
+                    issues.append(f"outdated version: {version} (expected {schema_version.CURRENT_VERSION})")
+                missing = [c for c in self.REQUIRED_COLUMNS if c not in self._table_columns(conn)]
+                if missing:
+                    issues.append(f"missing columns: {missing}")
+        except sqlite3.DatabaseError:
+            return {"ok": False, "issues": ["database unavailable"]}
+        return {"ok": not issues, "issues": issues}
+
+    def repair_schema(self) -> bool:
+        """Migrate the database to the current schema stand.
+
+        Creates the metadata table, adds any missing columns and stamps the
+        current version.  ``creation_date`` is backfilled from the stored
+        path filename when it parses; tags are not reconstructed.
+        """
+        try:
+            with self._connect() as conn:
+                self._create_metadata_table(conn)
+                existing = self._table_columns(conn)
+                for col in self.REQUIRED_COLUMNS:
+                    if col not in existing:
+                        conn.execute(f"ALTER TABLE images ADD COLUMN {col} TEXT")
+                self._set_db_version(conn)
+                # backfill creation_date from the filename (YYYY_MM_DD__HH_MM_SS)
+                for (path,) in conn.execute(
+                    f"SELECT {self.KEY_PATH} FROM images WHERE {self.KEY_CREATION_DATE} IS NULL"
+                ).fetchall():
+                    stem = os.path.basename(path).rsplit(".", 1)[0]
+                    try:
+                        date_part = stem.split("__")[0]
+                        parts = date_part.split("_")
+                        if len(parts) == 3 and all(p.isdigit() for p in parts):
+                            date_str = f"{parts[0]}-{parts[1]}-{parts[2]}"
+                            conn.execute(
+                                f"UPDATE images SET {self.KEY_CREATION_DATE}=? WHERE {self.KEY_PATH}=?",
+                                (date_str, path),
+                            )
+                    except Exception:
+                        pass
+                return True
+        except sqlite3.DatabaseError:
+            self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
+            return False
             
     def __set_error__(self, error_key: str):
         """set an error in the error dictionary"""
@@ -284,11 +377,20 @@ class CPigDb:
         sql = "CREATE TABLE IF NOT EXISTS images (id INTEGER PRIMARY KEY AUTOINCREMENT,"
         sql += f"{self.KEY_MD5} TEXT,"
         sql += f"{self.KEY_IMAGE} TEXT,"
-        sql += f"{self.KEY_PATH} TEXT UNIQUE"
+        sql += f"{self.KEY_PATH} TEXT UNIQUE,"
+        sql += f"{self.KEY_CREATION_DATE} TEXT,"
+        sql += f"{self.KEY_TAGS} TEXT"
         sql += ")"
         conn.execute(sql)
             
-    def insert_image(self, image_path: str, b_check_exists: bool = True, dryrun: bool = False) -> bool:
+    def _creation_date_from(self, creation_time) -> str:
+        """Derive a YYYY-MM-DD date string from an EXIF creation time."""
+        date_time = str(creation_time)
+        if len(date_time) >= 10:
+            return f"{date_time[0:4]}-{date_time[5:7]}-{date_time[8:10]}"
+        return None
+
+    def insert_image(self, image_path: str, b_check_exists: bool = True, dryrun: bool = False, tags=None) -> bool:
         
         extension = os.path.splitext(image_path)[1].lower()
         if extension not in self.image_extensions:
@@ -331,12 +433,15 @@ class CPigDb:
         else:
             self.notify.__info__(f"Dry run: Would copy {image.file_path} to {full_new_file_path}")
         
+        creation_date = self._creation_date_from(image.creation_time)
+        tags_str = ",".join(tags) if tags else None
+
         if not dryrun:
             with self._connect() as conn:
                 conn.execute(f'''
-                    INSERT OR IGNORE INTO images ({self.KEY_MD5}, {self.KEY_IMAGE}, {self.KEY_PATH})
-                    VALUES (?, ?, ?)
-                ''', (image.md5_hash, image.image_hash, new_file_path))
+                    INSERT OR IGNORE INTO images ({self.KEY_MD5}, {self.KEY_IMAGE}, {self.KEY_PATH}, {self.KEY_CREATION_DATE}, {self.KEY_TAGS})
+                    VALUES (?, ?, ?, ?, ?)
+                ''', (image.md5_hash, image.image_hash, new_file_path, creation_date, tags_str))
         else:
             self.notify.__info__(f"Dry run: Would insert into database: MD5={image.md5_hash}, ImageHash={image.image_hash}, OldPath={image.file_path}, NewPath={new_file_path}")
         return True
@@ -360,6 +465,87 @@ class CPigDb:
                 values
             )
     
+    def list_all(self) -> list:
+        """Return the stored relative paths of all registered images."""
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(f"SELECT {self.KEY_PATH} FROM images").fetchall()
+                return [row[0] for row in rows]
+        except sqlite3.DatabaseError:
+            self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
+            return []
+
+    def search(self, date: str = None, date_from: str = None,
+               date_to: str = None, tags=None) -> dict:
+        """Search images by exact date and/or a date range and/or tags.
+
+        Returns a dict with ``paths`` (list of absolute paths) and ``count``.
+        ``date`` is an exact YYYY-MM-DD match; ``date_from``/``date_to`` define
+        an inclusive range. ``tags`` is a list of tags that must all be
+        present (AND match). Rows with NULL creation_date are excluded when a
+        date filter is given.
+        """
+        if date is not None:
+            date_from = date
+            date_to = date
+
+        tag_list = [t.strip() for t in tags] if tags else None
+        results = []
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    f"SELECT {self.KEY_PATH}, {self.KEY_CREATION_DATE}, {self.KEY_TAGS} FROM images"
+                ).fetchall()
+                for path, creation_date, tags_str in rows:
+                    if date_from or date_to:
+                        if not creation_date:
+                            continue
+                        if date_from and creation_date < date_from:
+                            continue
+                        if date_to and creation_date > date_to:
+                            continue
+                    if tag_list:
+                        row_tags = [t.strip() for t in (tags_str or "").split(",") if t.strip()]
+                        if not all(t in row_tags for t in tag_list):
+                            continue
+                    results.append(os.path.join(os.path.dirname(self.db_path), path))
+        except sqlite3.DatabaseError:
+            self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
+        return {"paths": results, "count": len(results)}
+
+    def set_tags(self, identifier, tags) -> bool:
+        """Set the tags for an image identified by a DB id or filename stem.
+
+        ``identifier`` may be an int row id (``--id``) or a string matching the
+        filename stem (e.g. ``2023_05_17__10_30_45``) of the stored path.
+        ``tags`` is a list of tag strings; they are stored comma-separated.
+        Returns True on success.
+        """
+        tags_str = ",".join(tags) if tags else None
+        try:
+            with self._connect() as conn:
+                if isinstance(identifier, int):
+                    row = conn.execute(
+                        f"SELECT {self.KEY_PATH} FROM images WHERE id=?", (identifier,)
+                    ).fetchone()
+                else:
+                    row = None
+                    for (stored_path,) in conn.execute(f"SELECT {self.KEY_PATH} FROM images").fetchall():
+                        stem = os.path.basename(stored_path).rsplit(".", 1)[0]
+                        if stem == identifier:
+                            row = (stored_path,)
+                            break
+                if row is None:
+                    return False
+                conn.execute(
+                    f"UPDATE images SET {self.KEY_TAGS}=? WHERE {self.KEY_PATH}=?",
+                    (tags_str, row[0]),
+                )
+                return True
+        except sqlite3.DatabaseError:
+            self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
+            return False
+
     def diagnose(self, b_print=False) -> dict:
         """Performs a consistency check and returns a report."""
         report = {

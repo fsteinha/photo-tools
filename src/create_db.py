@@ -18,7 +18,9 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     md5_hash TEXT,
     image_hash TEXT,
-    path TEXT UNIQUE
+    path TEXT UNIQUE,
+    creation_date TEXT,
+    tags TEXT
 )"""
 
 
@@ -39,7 +41,9 @@ def main():
                 conn.execute(SCHEMA)
         finally:
             conn.close()
-        error = CPigDb.ERROR_STAT_NONE
+        db = CPigDb(db_path)
+        db.create_database()
+        error = db.get_error()
 
     if error == CPigDb.ERROR_STAT_NONE:
         log(f"Database created successfully at {db_path}.", severity="success")

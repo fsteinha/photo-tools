@@ -95,7 +95,7 @@ def delete_double_files(db:CPigDb, b_info= True, b_verbose = False):
 
 def main():
     args = parse_args()
-    
+
     # Handle configuration
     config = Config(args.config)
     config.ensure_file()
@@ -104,7 +104,22 @@ def main():
     if db.get_error() != db.ERROR_STAT_NONE:
         log(f"Error opening database: {db.get_error()}", severity="error")
         return
-    
+
+    # Schema stand check
+    schema_status = db.get_schema_status()
+    if not schema_status["ok"]:
+        if args.repair:
+            log("Database schema is outdated. Repairing...", severity="warning")
+            if db.repair_schema():
+                log("Database schema repaired to the current stand.", severity="success")
+            else:
+                log("Schema repair failed.", severity="error")
+                return
+        else:
+            log(f"Database schema is outdated: {'; '.join(schema_status['issues'])}", severity="error")
+            log("Run with --repair to bring the database up to stand.", severity="warning")
+            return
+
     if not db.consistency_check():
         log(f"Database consistency check failed {db.get_error()}.", severity="error")
     else:
@@ -127,6 +142,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Check database consistency.")
     parser.add_argument("-v", "--verbose", action="store_true", help="verbose")
     parser.add_argument("--get-stats", action="store_true", help="Get database statistics.")
+    parser.add_argument("--repair", action="store_true", help="Repair the database schema to the current stand.")
     parser.add_argument("--get-unregistered-files", action="store_true", help="Get unregistered files.") 
     parser.add_argument("--check-doubles", action="store_true", help="Check for doubles") 
     parser.add_argument("--delete-doubles", action="store_true", help="Generate a delete script for doubles") 
