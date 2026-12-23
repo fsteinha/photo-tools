@@ -19,8 +19,17 @@ from lib.csingleton import CSingletonMeta
 class Config(metaclass = CSingletonMeta):
     KEY_DB_PATH = "db_path"
     KEY_IMAGE_EXTENSIONS = "image_extensions"
-    VAL_DEFAULT_CONFIG_PATH = "./.cpig_config.json"
     VAL_DEFAULT_DB_PATH = "./cpig_database.db"
+
+    @classmethod
+    def default_config_dir(cls) -> str:
+        """Default directory for the configuration file."""
+        return os.path.join(os.path.expanduser("~"), ".config", "photo-tools")
+
+    @classmethod
+    def default_config_path(cls) -> str:
+        """Default path of the configuration file."""
+        return os.path.join(cls.default_config_dir(), "config.json")
     VAL_DEFAULT_IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".bmp", ".gif"]
         
     """Configuration holder (singleton).
@@ -41,9 +50,9 @@ class Config(metaclass = CSingletonMeta):
             self.load_config(path2config)
 
     def make_default_config(self) -> None:
-        """Create default configuration."""
-        if self.path_to_cfg is None:
-            self.path_to_cfg = self.VAL_DEFAULT_CONFIG_PATH
+        """Create default configuration (in-memory; does not write a file)."""
+        if getattr(self, "path_to_cfg", None) is None:
+            self.path_to_cfg = self.default_config_path()
         self.db_path = self.VAL_DEFAULT_DB_PATH
         self.image_extensions = self.VAL_DEFAULT_IMAGE_EXTENSIONS
         self.settings = {
@@ -52,8 +61,9 @@ class Config(metaclass = CSingletonMeta):
         }
 
     def save_config(self) -> None:
-        """Save configuration to json file."""
+        """Save configuration to json file, creating parent directories if needed."""
         self.__update_setting__()
+        os.makedirs(os.path.dirname(self.path_to_cfg), exist_ok=True)
         with open(self.path_to_cfg, 'w') as config_file:
             json.dump(self.settings, config_file, indent=4)
         print(f"Configuration saved to {self.path_to_cfg}.")
@@ -63,28 +73,42 @@ class Config(metaclass = CSingletonMeta):
         """Load configuration from json file.
 
         If path2config is provided, set it as the config file path before
-        attempting to load.
+        attempting to load. Falls back to default values when the file is
+        missing or invalid, so that get_db_path() is always usable.
         """
         if path2config is not None:
             self.path_to_cfg = path2config
 
         if not os.path.exists(self.path_to_cfg):
-            print(f"Configuration file {self.path_to_cfg} not found.")
+            print(f"Configuration file {self.path_to_cfg} not found. Using defaults.")
+            self._apply_defaults()
             return False
         try:
             with open(self.path_to_cfg, 'r') as config_file:
                 self.settings = json.load(config_file)
         except (json.JSONDecodeError, IOError):
-            print(f"Error loading configuration from {self.path_to_cfg}.")
+            print(f"Error loading configuration from {self.path_to_cfg}. Using defaults.")
+            self._apply_defaults()
             return False
 
         if not self.check_config():
+            print(f"Configuration in {self.path_to_cfg} is invalid. Using defaults.")
+            self._apply_defaults()
             return False
 
         self.db_path = self.settings.get("db_path", None)
         self.image_extensions = self.settings.get("image_extensions", [])
 
         return True
+
+    def _apply_defaults(self) -> None:
+        """Reset settings to the built-in defaults."""
+        self.db_path = self.VAL_DEFAULT_DB_PATH
+        self.image_extensions = list(self.VAL_DEFAULT_IMAGE_EXTENSIONS)
+        self.settings = {
+            "db_path": self.db_path,
+            "image_extensions": self.image_extensions,
+        }
 
     # Configuration Validation
     def check_config(self) -> bool:
@@ -108,6 +132,18 @@ class Config(metaclass = CSingletonMeta):
         print (f"   path_to_cfg: {self.path_to_cfg}")
         print (f"   db_path: {self.db_path}")
         print (f"   image_extensions: {self.image_extensions}")
+
+    def ensure_file(self) -> "Config":
+        """Make sure the config file exists; create it with defaults if missing.
+
+        This is the entry point used by the tool scripts: the config file is
+        created in the default location (``~/.config/photo-tools/config.json``)
+        or at the path given via the ``--config`` argument.
+        """
+        if not os.path.exists(self.path_to_cfg):
+            self.make_default_config()
+            self.save_config()
+        return self
 
     # Getter Methods
     def get_db_path(self) -> str:
@@ -135,8 +171,9 @@ def main():
         exit(0)
     
     if args.config: 
-        print(f"Loading configuration from {args.config}...")   
+        print(f"Loading configuration from {args.config}...")
         config = Config(args.config)
+        config.ensure_file()
         config.print_config()
         exit(0)
     
@@ -145,7 +182,7 @@ def main():
 def parse_args():
     '''Parse command line arguments for configuration script.'''
     parser = argparse.ArgumentParser(description="Photo Tools Configuration")
-    parser.add_argument('--config', default=Config.VAL_DEFAULT_CONFIG_PATH, type=str, help='Patfh to configuration file (default: %(default)s)')
+    parser.add_argument('--config', default=Config.default_config_path(), type=str, help='Path to configuration file (default: %(default)s)')
     parser.add_argument('--create', action='store_true', help='Create default configuration file')
     parser.add_argument("--db-path", help="Path to the database file.")
 

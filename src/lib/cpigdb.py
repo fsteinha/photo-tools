@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 import os
 from typing import List, Tuple
@@ -29,6 +30,17 @@ class CPigDb:
     
     IMAGE_EXTERNSIONS_DEFAULT = [".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tiff"]
     
+
+    @contextmanager
+    def _connect(self):
+        """Open a connection and guarantee it is closed afterwards."""
+        conn = sqlite3.connect(self.file_name)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def __init__(self, file_name: str):
         """init the database object and check if the database is valid"""
         self.file_name = file_name
@@ -61,9 +73,8 @@ class CPigDb:
     def create_database(self):
         """Create the database file and the images table if not exists"""
         try:
-            with sqlite3.connect(self.file_name) as conn:
-                self.conn = conn
-                self._create_table()
+            with self._connect() as conn:
+                self._create_table(conn)
                 self.d_error[self.ERROR_DB_NOT_FOUND] = None  # Fehler zurücksetzen
         except sqlite3.DatabaseError:
             self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
@@ -98,13 +109,13 @@ class CPigDb:
             return False
         
         try:
-            with sqlite3.connect(self.file_name) as conn:
+            with self._connect() as conn:
                 cursor = conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name='images';"
                 )
                 return cursor.fetchone() is not None
         except sqlite3.DatabaseError:
-            self.error = self.ERROR_DATABASE_INTEGRITY
+            self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
             return False
 
     def check_unregistered_files(self) -> bool:
@@ -121,7 +132,7 @@ class CPigDb:
         self.unregistered_files = []
         if other_files:
             try:
-                with sqlite3.connect(self.file_name) as conn:
+                with self._connect() as conn:
                     cursor = conn.execute(f"SELECT {self.KEY_PATH} FROM images;")
                     db_paths = {row[0] for row in cursor.fetchall()}
                     for other_file in other_files:
@@ -141,7 +152,7 @@ class CPigDb:
     def check_lost_files(self) -> bool:
         """Checks whether the database contains paths to files that no longer exist."""
         try:
-            with sqlite3.connect(self.file_name) as conn:
+            with self._connect() as conn:
                 cursor = conn.execute(f"SELECT {self.KEY_PATH} FROM images;")
                 db_paths = {row[0] for row in cursor.fetchall()}
                 self.lost_files = []
@@ -151,7 +162,7 @@ class CPigDb:
                     if not os.path.exists(full_path):
                         self.lost_files.append(path)
                 if self.lost_files:
-                    self.error = self.ERROR_UNREGISTERED_FILES
+                    self.__set_error__(self.ERROR_FILES_LOST)
                     return False
         except sqlite3.DatabaseError:
             self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
@@ -181,7 +192,7 @@ class CPigDb:
             "double_files": len(self.find_doubles_by_md5())
         }
         try:
-            with sqlite3.connect(self.file_name) as conn:
+            with self._connect() as conn:
                 cursor = conn.execute(f"SELECT {self.KEY_MD5}, {self.KEY_IMAGE} FROM images;")
                 rows = cursor.fetchall()
                 stats["total_images"] = len(rows)
@@ -200,7 +211,7 @@ class CPigDb:
         """Finds photos based on the MD5 hash."""
         results = []
         try:
-            with sqlite3.connect(self.file_name) as conn:
+            with self._connect() as conn:
                 cursor = conn.execute(f'''
                     SELECT {self.KEY_PATH}, {self.KEY_IMAGE}
                     FROM images
@@ -214,7 +225,7 @@ class CPigDb:
     def is_image_in_db_by_md5(self, md5_hash: str) -> bool:
         """Checks whether an image with the given MD5 hash exists in the database."""
         try:
-            with sqlite3.connect(self.file_name) as conn:
+            with self._connect() as conn:
                 cursor = conn.execute(f'''
                     SELECT 1 FROM images WHERE {self.KEY_MD5}=? LIMIT 1;
                 ''', (md5_hash,))
@@ -227,7 +238,7 @@ class CPigDb:
         """Finds duplicate entries based on the MD5 hash."""
         doubles = []
         try:
-            with sqlite3.connect(self.file_name) as conn:
+            with self._connect() as conn:
                 cursor = conn.execute(f'''
                     SELECT {self.KEY_MD5}, COUNT(*) as count
                     FROM images
@@ -253,7 +264,7 @@ class CPigDb:
     def delete_file_entry(self, md5_hash: str, path: str) -> bool:
         """Deletes an entry from the database based on the MD5 hash and path."""
         try:
-            with sqlite3.connect(self.file_name) as conn:
+            with self._connect() as conn:
                 conn.execute(f'''
                     DELETE FROM images WHERE {self.KEY_MD5}=? AND {self.KEY_PATH}=?
                 ''', (md5_hash, path))
@@ -269,14 +280,13 @@ class CPigDb:
             self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
             return False
 
-    def _create_table(self):
-        with self.conn:
-            sql="CREATE TABLE IF NOT EXISTS images (id INTEGER PRIMARY KEY AUTOINCREMENT,"
-            sql+=f"{self.KEY_MD5} TEXT,"
-            sql+=f"{self.KEY_IMAGE} TEXT,"
-            sql+=f"{self.KEY_PATH} TEXT UNIQUE"
-            sql+=")"
-            self.conn.execute(sql)
+    def _create_table(self, conn):
+        sql = "CREATE TABLE IF NOT EXISTS images (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        sql += f"{self.KEY_MD5} TEXT,"
+        sql += f"{self.KEY_IMAGE} TEXT,"
+        sql += f"{self.KEY_PATH} TEXT UNIQUE"
+        sql += ")"
+        conn.execute(sql)
             
     def insert_image(self, image_path: str, b_check_exists: bool = True, dryrun: bool = False) -> bool:
         
@@ -322,7 +332,7 @@ class CPigDb:
             self.notify.__info__(f"Dry run: Would copy {image.file_path} to {full_new_file_path}")
         
         if not dryrun:
-            with sqlite3.connect(self.file_name) as conn:
+            with self._connect() as conn:
                 conn.execute(f'''
                     INSERT OR IGNORE INTO images ({self.KEY_MD5}, {self.KEY_IMAGE}, {self.KEY_PATH})
                     VALUES (?, ?, ?)
@@ -344,8 +354,8 @@ class CPigDb:
         if not fields:
             return  # Nichts zu aktualisieren
         values.append(path)
-        with self.conn:
-            self.conn.execute(
+        with self._connect() as conn:
+            conn.execute(
                 f"UPDATE images SET {', '.join(fields)} WHERE {self.KEY_PATH}=?",
                 values
             )

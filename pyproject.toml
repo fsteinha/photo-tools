@@ -18,5 +18,5 @@ photo-add-image = "add_image:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["add_image", "consistence_check", "create_db", "gen_hashes", "sortin"]
+py-modules = ["add_image", "consistence_check", "create_db"]
 packages = ["lib"]

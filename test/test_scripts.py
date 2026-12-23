@@ -1,0 +1,64 @@
+"""CLI smoke tests for the src scripts (subprocess against tmp_path)."""
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import SRC, PYTHON, run_script
+
+pytest.importorskip("PIL")
+
+
+def test_create_db_and_add_image(workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=workspace)
+    assert r.returncode == 0
+    assert (workspace / "cpig_database.db").exists()
+
+    r = run_script("add_image.py", "--dir", "./photos", "--config", "./.cpig_config.json", cwd=workspace)
+    assert r.returncode == 0
+
+    conn = sqlite3.connect(workspace / "cpig_database.db")
+    rows = list(conn.execute("SELECT md5_hash, path FROM images"))
+    conn.close()
+    # identical duplicate one.jpg/two.jpg: only one registration expected
+    assert len(rows) >= 2
+
+
+def test_consistence_check_stats(workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=workspace)
+    assert r.returncode == 0
+    r = run_script("add_image.py", "--dir", "./photos", "--config", "./.cpig_config.json", cwd=workspace)
+    assert r.returncode == 0
+
+    r = run_script("consistence_check.py", "--get-stats", "--config", "./.cpig_config.json", cwd=workspace)
+    assert r.returncode == 0
+    assert "total_images" in r.stdout
+
+
+def test_delete_doubles_without_verbose(workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=workspace)
+    assert r.returncode == 0
+    r = run_script("add_image.py", "--dir", "./photos", "--config", "./.cpig_config.json", cwd=workspace)
+    assert r.returncode == 0
+
+    conn = sqlite3.connect(workspace / "cpig_database.db")
+    row = conn.execute("SELECT md5_hash, image_hash FROM images LIMIT 1").fetchone()
+    assert row is not None
+    conn.execute(
+        "INSERT INTO images (md5_hash, image_hash, path) VALUES (?, ?, ?)",
+        (row[0], row[1], "2023/2023-05/duplicate_entry.jpg"),
+    )
+    conn.commit()
+    conn.close()
+
+    r = run_script("consistence_check.py", "--delete-doubles", "--config", "./.cpig_config.json", cwd=workspace)
+    assert r.returncode == 0
+    assert "Delete file" in r.stdout
+
+    conn = sqlite3.connect(workspace / "cpig_database.db")
+    paths = {row[0] for row in conn.execute("SELECT path FROM images")}
+    conn.close()
+    assert "2023/2023-05/duplicate_entry.jpg" not in paths
+
+

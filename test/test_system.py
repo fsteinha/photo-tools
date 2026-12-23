@@ -1,0 +1,190 @@
+"""End-to-end system tests for the Photo Tools framework.
+
+These tests drive the real CLI scripts in subprocesses against a throwaway
+workspace in ``tmp_path``, exercising the full pipeline as a user would:
+create a database, add images (with EXIF-based sorting into
+``YYYY/YYYY-MM/``), detect and remove duplicates, and validate database
+consistency. Unlike the unit tests in this folder, every test runs the
+scripts as programs, not as in-process library calls.
+"""
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import SRC, PYTHON, run_script, make_jpeg
+
+pytest.importorskip("PIL")
+
+EXIF_PHOTOS = [
+    ("shot_2023_05.jpg", "2023:05:17 10:30:45", "red"),
+    ("shot_2023_05b.jpg", "2023:05:18 11:00:00", "blue"),
+    ("shot_2022_01.jpg", "2022:01:01 00:00:00", "green"),
+    ("shot_2024_12.jpg", "2024:12:31 23:59:59", "yellow"),
+]
+
+
+def _make_no_exif_jpeg(path: Path) -> None:
+    """Create a valid JPEG without EXIF data (must be skipped by add_image)."""
+    from PIL import Image
+
+    Image.new("RGB", (32, 32), "purple").save(path)
+
+
+@pytest.fixture
+def system_workspace(tmp_path, monkeypatch):
+    """Throwaway workspace: 4 EXIF JPEGs (distinct dates/colors) + 1 without EXIF."""
+    monkeypatch.chdir(tmp_path)
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    for name, date, color in EXIF_PHOTOS:
+        make_jpeg(photos / name, date, color)
+    _make_no_exif_jpeg(photos / "no_exif.jpg")
+    return tmp_path
+
+
+def _db_rows(workspace: Path):
+    conn = sqlite3.connect(workspace / "cpig_database.db")
+    try:
+        return list(conn.execute("SELECT md5_hash, image_hash, path FROM images"))
+    finally:
+        conn.close()
+
+
+def test_create_db_and_add_sorts_by_exif(system_workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert (system_workspace / "cpig_database.db").exists()
+
+    r = run_script("add_image.py", "--dir", "./photos",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "4 added" in r.stdout, r.stdout
+    assert "1 skipped" in r.stdout, r.stdout
+
+    # images with EXIF must be copied into YYYY/YYYY-MM/ folders
+    expected_folders = {
+        "2023:05:17 10:30:45": "2023/2023-05",
+        "2023:05:18 11:00:00": "2023/2023-05",
+        "2022:01:01 00:00:00": "2022/2022-01",
+        "2024:12:31 23:59:59": "2024/2024-12",
+    }
+    for date_str, folder in expected_folders.items():
+        assert (system_workspace / folder).is_dir(), f"missing folder {folder}"
+        files = list((system_workspace / folder).glob("*.jpg"))
+        assert len(files) == 1 or (len(files) == 2 and folder == "2023/2023-05"), (
+            f"unexpected files in {folder}: {files}"
+        )
+
+    rows = _db_rows(system_workspace)
+    assert len(rows) == 4
+    for md5, img_hash, rel_path in rows:
+        assert md5 and img_hash and md5 != "None"
+        folder = Path(rel_path).parent.as_posix()
+        assert (system_workspace / rel_path).is_file(), f"missing file {rel_path}"
+        year, month = folder.split("/")
+        assert month == f"{year}-{int(month.split('-')[1]):02d}"
+
+
+def test_reimport_is_skipped(system_workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    r = run_script("add_image.py", "--dir", "./photos",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert len(_db_rows(system_workspace)) == 4
+
+    # adding the same directory again must skip every image (no new rows)
+    r = run_script("add_image.py", "--dir", "./photos",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert len(_db_rows(system_workspace)) == 4
+
+
+def test_double_detection_and_delete(system_workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    r = run_script("add_image.py", "--dir", "./photos",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+
+    # simulate a duplicate registration: same MD5, different path
+    conn = sqlite3.connect(system_workspace / "cpig_database.db")
+    md5 = conn.execute("SELECT md5_hash FROM images LIMIT 1").fetchone()[0]
+    conn.execute(
+        "INSERT INTO images (md5_hash, image_hash, path) VALUES (?, ?, ?)",
+        (md5, "somehash", "2023/2023-05/simulated_double.jpg"),
+    )
+    conn.commit()
+    conn.close()
+
+    # duplicate must be detected
+    r = run_script("consistence_check.py", "--check-doubles",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "double files found" in r.stdout, r.stdout
+
+    # duplicate must be deletable (keeps first-registered path)
+    r = run_script("consistence_check.py", "--delete-doubles",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "Delete file" in r.stdout, r.stdout
+
+    rows = _db_rows(system_workspace)
+    paths = {p for _, _, p in rows}
+    assert "2023/2023-05/simulated_double.jpg" not in paths
+    # the kept entry still exists and matches its md5
+    assert sum(1 for m, _, _ in rows if m == md5) == 1
+
+
+def test_unregistered_file_detected(system_workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    r = run_script("add_image.py", "--dir", "./photos",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+
+    # a stray image in the workspace root (not in the database)
+    stray = system_workspace / "stray.jpg"
+    make_jpeg(stray, "2025:01:01 00:00:00", "orange")
+
+    r = run_script("consistence_check.py", "--config", "./.cpig_config.json",
+                   cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "consistency check failed" in r.stdout.lower(), r.stdout
+
+
+def test_lost_file_detected(system_workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    r = run_script("add_image.py", "--dir", "./photos",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+
+    # delete one registered file from disk
+    conn = sqlite3.connect(system_workspace / "cpig_database.db")
+    path = conn.execute("SELECT path FROM images LIMIT 1").fetchone()[0]
+    conn.close()
+    (system_workspace / path).unlink()
+
+    r = run_script("consistence_check.py", "--config", "./.cpig_config.json",
+                   cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "consistency check failed" in r.stdout.lower(), r.stdout
+
+
+def test_dryrun_changes_nothing(system_workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+
+    r = run_script("add_image.py", "--dir", "./photos", "--dryrun",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "4 added" in r.stdout, r.stdout
+
+    # no rows, no copied files, no directories
+    assert _db_rows(system_workspace) == []
+    assert not (system_workspace / "2023").exists()
+    assert not (system_workspace / "2024").exists()
