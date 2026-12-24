@@ -1,6 +1,6 @@
 # P1-T02 Implementation Plan — Separate Photo Storage
 
-**Work-plan status:** Planned
+**Work-plan status:** Done
 
 **Requirements:** FR-006, FR-008, FR-016, NFR-006
 
@@ -42,7 +42,7 @@
 
 ## Verification
 
-Run focused database, search, CLI, and system tests through the project's test virtual environment, targeting the changed tests in `test/`. The broader compatibility and path cases tracked by P1-T03 supplement these focused tests; they do not replace them.
+Verified with `./.photo_tool_env/bin/python -m pytest test/test_db.py test/test_search_tags.py test/test_scripts.py test/test_system.py -q` (37 passed). This covers separate-root imports, dry-run behavior, collision naming, configured-root precedence, legacy fallback, path-aware search/delete/consistency, and CLI wiring. The broader compatibility and path cases tracked by P1-T03 supplement these focused tests; they do not replace them.
 
 ## Out of scope
 

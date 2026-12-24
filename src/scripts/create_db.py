@@ -35,9 +35,10 @@ def main():
     config = Config(args.config)
     config.ensure_file()
     db_path = config.get_db_path()
+    images_path = config.get_images_path()
 
     if os.path.exists(db_path) and os.path.getsize(db_path) >= 100:
-        db = CPigDb(db_path)
+        db = CPigDb(db_path, images_path)
         db.create_database()
         error = db.get_error()
     else:
@@ -47,7 +48,7 @@ def main():
                 conn.execute(SCHEMA)
         finally:
             conn.close()
-        db = CPigDb(db_path)
+        db = CPigDb(db_path, images_path)
         db.create_database()
         error = db.get_error()
 

@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 import os
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 import inspect
 
 from .image import CImage
@@ -47,7 +47,7 @@ class CPigDb:
         finally:
             conn.close()
 
-    def __init__(self, file_name: str):
+    def __init__(self, file_name: str, images_path: Optional[str] = None):
         """init the database object and check if the database is valid"""
         self.file_name = file_name
         self.unregistered_files = []
@@ -58,12 +58,82 @@ class CPigDb:
         
         if (self.is_valid_db()):
             self.db_path = os.path.abspath(file_name)
+            self.legacy_images_path = os.path.dirname(self.db_path)
+            if images_path is None:
+                self.images_path = self.legacy_images_path
+            else:
+                configured_images_path = os.fspath(images_path)
+                if (
+                    not isinstance(configured_images_path, str)
+                    or not configured_images_path.strip()
+                ):
+                    raise ValueError("images_path must be a non-empty path.")
+                self.images_path = os.path.abspath(configured_images_path)
         elif self.get_error() == self.ERROR_DB_NOT_FOUND:
             raise FileNotFoundError(f"Database file {file_name} is invalid or missing.")
         elif self.get_error() == self.ERROR_DB_INVALID:
             raise sqlite3.DatabaseError(f"Database file {file_name} is invalid.")
         else:
             raise Exception(f"Unknown error with database file {file_name}.")
+
+    def _photo_roots(self) -> List[Path]:
+        roots = [Path(self.images_path)]
+        legacy_root = Path(self.legacy_images_path)
+        if legacy_root not in roots:
+            roots.append(legacy_root)
+        return roots
+
+    @staticmethod
+    def _normalized_stored_path(path: str) -> Optional[str]:
+        try:
+            relative_path = Path(path)
+        except TypeError:
+            return None
+        if (
+            not relative_path.parts
+            or relative_path.is_absolute()
+            or ".." in relative_path.parts
+        ):
+            return None
+        return relative_path.as_posix()
+
+    def _stored_path_candidates(self, path: str) -> List[Path]:
+        relative_path = self._normalized_stored_path(path)
+        if relative_path is None:
+            return []
+        return [root / relative_path for root in self._photo_roots()]
+
+    def _resolve_stored_path(self, path: str) -> Optional[Path]:
+        candidates = self._stored_path_candidates(path)
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+        return candidates[0] if candidates else None
+
+    @staticmethod
+    def _relative_to_root(path: Path, root: Path) -> Optional[str]:
+        try:
+            return path.relative_to(root).as_posix()
+        except ValueError:
+            return None
+
+    def _iter_managed_photo_files(self, root: Path):
+        if not root.is_dir():
+            return
+
+        for entry in root.iterdir():
+            if entry.is_file() and entry.suffix.lower() in self.image_extensions:
+                yield entry
+                continue
+            if not entry.is_dir() or len(entry.name) != 4 or not entry.name.isdigit():
+                continue
+
+            for month_dir in entry.iterdir():
+                if not month_dir.is_dir() or not month_dir.name.startswith(f"{entry.name}-"):
+                    continue
+                for image_path in month_dir.iterdir():
+                    if image_path.is_file() and image_path.suffix.lower() in self.image_extensions:
+                        yield image_path
               
     def __init_error__(self):
         """Init the error dictionary."""
@@ -212,34 +282,43 @@ class CPigDb:
             return False
 
     def check_unregistered_files(self) -> bool:
-        """Checks for files in the database directory that are not registered in the database."""
-        db_file_path = Path(self.file_name)
-        db_file_path_str = str(db_file_path.parent)
-        # get all files in the directory
-        files_in_dir = list(Path(db_file_path_str).glob('*'))
-        # filter out the database file itself
-        other_files = [f for f in files_in_dir if f != db_file_path]
-        #filter only files (not directories)
-        other_files = [f for f in other_files if f.is_file()]
-        # check if there are any other files and check if they are in the database
+        """Check managed photo roots for images absent from the database."""
         self.unregistered_files = []
-        if other_files:
-            try:
-                with self._connect() as conn:
-                    cursor = conn.execute(f"SELECT {self.KEY_PATH} FROM images;")
-                    db_paths = {row[0] for row in cursor.fetchall()}
-                    for other_file in other_files:
-                        if str(other_file) not in db_paths and\
-                            str(other_file).endswith(tuple(self.image_extensions)):
-                            self.unregistered_files.append(str(other_file))
-                    if self.unregistered_files:
-                        self.__set_error__(self.ERROR_UNREGISTERED_FILES)
-                        self.notify.__error__(f"Unregistered files found: {self.unregistered_files}")
-                        return False
-            except sqlite3.DatabaseError:
-                self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
-                self.notify.__error__(f"Database integrity error while checking for unregistered files: {self.get_error()}")
-                return False
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(f"SELECT {self.KEY_PATH} FROM images;").fetchall()
+                db_paths = {
+                    normalized_path
+                    for (path,) in rows
+                    if (normalized_path := self._normalized_stored_path(path)) is not None
+                }
+        except sqlite3.DatabaseError:
+            self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
+            self.notify.__error__(
+                "Database integrity error while checking for unregistered files: "
+                f"{self.get_error()}"
+            )
+            return False
+
+        photo_files = {}
+        photo_roots = self._photo_roots()
+        for root in photo_roots:
+            for image_path in self._iter_managed_photo_files(root):
+                photo_files[str(image_path.absolute())] = image_path
+
+        for image_path in photo_files.values():
+            relative_paths = [
+                relative_path
+                for root in photo_roots
+                if (relative_path := self._relative_to_root(image_path, root)) is not None
+            ]
+            if not any(path in db_paths for path in relative_paths):
+                self.unregistered_files.append(str(image_path.absolute()))
+
+        if self.unregistered_files:
+            self.__set_error__(self.ERROR_UNREGISTERED_FILES)
+            self.notify.__error__(f"Unregistered files found: {self.unregistered_files}")
+            return False
         return True
 
     def check_lost_files(self) -> bool:
@@ -251,8 +330,8 @@ class CPigDb:
                 self.lost_files = []
                 
                 for path in db_paths:
-                    full_path = f"{os.path.dirname(self.db_path)}/{path}"
-                    if not os.path.exists(full_path):
+                    candidates = self._stored_path_candidates(path)
+                    if not any(candidate.is_file() for candidate in candidates):
                         self.lost_files.append(path)
                 if self.lost_files:
                     self.__set_error__(self.ERROR_FILES_LOST)
@@ -361,11 +440,10 @@ class CPigDb:
                 conn.execute(f'''
                     DELETE FROM images WHERE {self.KEY_MD5}=? AND {self.KEY_PATH}=?
                 ''', (md5_hash, path))
-            # delete file in dir
-            file_path = f"{os.path.dirname(self.file_name)}/{Path(path)}"
+            file_path = self._resolve_stored_path(path)
             try:
-                #print(file_path)
-                os.remove(file_path)
+                if file_path is not None and file_path.is_file():
+                    os.remove(file_path)
             except OSError:
                 pass
             return True
@@ -411,27 +489,30 @@ class CPigDb:
                 self.notify.__info__(f"Image already exists in database: {image_path} as {exist_image[0][0]}")
                 return False
             
-        image_path_year = f"{image.creation_time.year}"
-        image_path_month = f"{image_path_year}/{image.creation_time.year}-{image.creation_time.month}"
-        
-        full_image_path_month = f"{os.path.dirname(self.db_path)}/{image_path_month}"    
-        if os.path.exists(full_image_path_month) is False:
-            if not dryrun:
-                os.makedirs(full_image_path_month)
-            else:
-                self.notify.__info__(f"Dry run: Would create directory {full_image_path_month}") 
-                
-        new_file_name = f"{str(image.creation_time).replace(':', '_').replace(' ', '__')}.{image.file_path.split('.')[-1]}"
-        new_file_path = f"{image_path_month}/{new_file_name}"
-        full_new_file_path = f"{os.path.dirname(self.db_path)}/{new_file_path}"
-        
-        if os.path.exists(f"{full_new_file_path}"):
-            new_file_name = f"{new_file_name.rsplit('.', 1)[0]}_{image.md5_hash[:8]}.{new_file_name.rsplit('.', 1)[1]}"        
+        image_path_year = image.creation_time.year
+        image_path_month = f"{image_path_year}/{image_path_year}-{image.creation_time.month}"
+        image_timestamp = str(image.creation_time).replace(":", "_").replace(" ", "__")
+        image_extension = Path(image.file_path).suffix.lstrip(".")
+        new_file_name = f"{image_timestamp}.{image_extension}"
+        relative_file_path = Path(image_path_month) / new_file_name
+        full_file_path = Path(self.images_path) / relative_file_path
+
+        if full_file_path.exists():
+            suffix = image.md5_hash[:8]
+            new_file_name = (
+                f"{relative_file_path.stem}_{suffix}{relative_file_path.suffix}"
+            )
+            relative_file_path = relative_file_path.with_name(new_file_name)
+            full_file_path = Path(self.images_path) / relative_file_path
 
         if not dryrun:
-            image.copy_to_new_path(f"{full_new_file_path}")
+            full_file_path.parent.mkdir(parents=True, exist_ok=True)
+            if not image.copy_to_new_path(str(full_file_path)):
+                self.notify.__error__(f"Failed to copy image to {full_file_path}")
+                self.__set_error__(self.ERROR_IMAGE_PATH)
+                return False
         else:
-            self.notify.__info__(f"Dry run: Would copy {image.file_path} to {full_new_file_path}")
+            self.notify.__info__(f"Dry run: Would copy {image.file_path} to {full_file_path}")
         
         creation_date = self._creation_date_from(image.creation_time)
         tags_str = ",".join(tags) if tags else None
@@ -441,9 +522,19 @@ class CPigDb:
                 conn.execute(f'''
                     INSERT OR IGNORE INTO images ({self.KEY_MD5}, {self.KEY_IMAGE}, {self.KEY_PATH}, {self.KEY_CREATION_DATE}, {self.KEY_TAGS})
                     VALUES (?, ?, ?, ?, ?)
-                ''', (image.md5_hash, image.image_hash, new_file_path, creation_date, tags_str))
+                ''', (
+                    image.md5_hash,
+                    image.image_hash,
+                    relative_file_path.as_posix(),
+                    creation_date,
+                    tags_str,
+                ))
         else:
-            self.notify.__info__(f"Dry run: Would insert into database: MD5={image.md5_hash}, ImageHash={image.image_hash}, OldPath={image.file_path}, NewPath={new_file_path}")
+            self.notify.__info__(
+                f"Dry run: Would insert into database: MD5={image.md5_hash}, "
+                f"ImageHash={image.image_hash}, OldPath={image.file_path}, "
+                f"NewPath={relative_file_path.as_posix()}"
+            )
         return True
 
     def update_hashes(self, path: str, md5_hash: str = None, image_hash: str = None):
@@ -508,7 +599,11 @@ class CPigDb:
                         row_tags = [t.strip() for t in (tags_str or "").split(",") if t.strip()]
                         if not all(t in row_tags for t in tag_list):
                             continue
-                    results.append(os.path.join(os.path.dirname(self.db_path), path))
+                    resolved_path = self._resolve_stored_path(path)
+                    if resolved_path is None:
+                        self.__set_error__(self.ERROR_IMAGE_PATH)
+                        continue
+                    results.append(str(resolved_path))
         except sqlite3.DatabaseError:
             self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
         return {"paths": results, "count": len(results)}

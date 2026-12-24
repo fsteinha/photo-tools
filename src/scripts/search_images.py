@@ -32,7 +32,7 @@ def main():
     config.ensure_file()
     db_path = config.get_db_path()
 
-    db = CPigDb(db_path)
+    db = CPigDb(db_path, config.get_images_path())
     if db.get_error() != db.ERROR_STAT_NONE:
         log(f"Error opening database: {db.get_error()}", severity="error")
         exit(1)

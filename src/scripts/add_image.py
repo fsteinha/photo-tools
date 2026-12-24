@@ -35,7 +35,7 @@ def main():
     config.ensure_file()
     config.print_config()
     db_path = config.get_db_path()
-    db = CPigDb(db_path)
+    db = CPigDb(db_path, config.get_images_path())
 
     tags = None
     if args.tags:
