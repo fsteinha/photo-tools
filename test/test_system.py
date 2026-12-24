@@ -7,6 +7,7 @@ create a database, add images (with EXIF-based sorting into
 consistency. Unlike the unit tests in this folder, every test runs the
 scripts as programs, not as in-process library calls.
 """
+import json
 import os
 import sqlite3
 import sys
@@ -53,13 +54,27 @@ def _db_rows(workspace: Path):
         conn.close()
 
 
-def test_create_db_and_add_sorts_by_exif(system_workspace):
-    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=system_workspace)
+@pytest.mark.parametrize(
+    "include_images_path",
+    [False, True],
+    ids=["legacy-key-missing", "legacy-null"],
+)
+def test_create_db_and_add_sorts_by_exif(system_workspace, include_images_path):
+    config_path = system_workspace / ".cpig_config.json"
+    config_data = {
+        "db_path": "./cpig_database.db",
+        "image_extensions": [".jpg", ".jpeg", ".png", ".bmp", ".gif"],
+    }
+    if include_images_path:
+        config_data["images_path"] = None
+    config_path.write_text(json.dumps(config_data))
+
+    r = run_script("create_db.py", "--config", str(config_path), cwd=system_workspace)
     assert r.returncode == 0, r.stdout
     assert (system_workspace / "cpig_database.db").exists()
 
     r = run_script("add_image.py", "--dir", "./photos",
-                   "--config", "./.cpig_config.json", cwd=system_workspace)
+                   "--config", str(config_path), cwd=system_workspace)
     assert r.returncode == 0, r.stdout
     assert "4 added" in r.stdout, r.stdout
     assert "1 skipped" in r.stdout, r.stdout
@@ -86,6 +101,57 @@ def test_create_db_and_add_sorts_by_exif(system_workspace):
         assert (system_workspace / rel_path).is_file(), f"missing file {rel_path}"
         year, month = folder.split("/")
         assert month == f"{year}-{int(month.split('-')[1]):02d}"
+
+
+def test_new_database_and_photo_root_cli_flow(system_workspace):
+    config_path = system_workspace / ".separate-root-config.json"
+    photo_root = system_workspace / "external-photos"
+    config_path.write_text(json.dumps({
+        "db_path": "./cpig_database.db",
+        "images_path": "./external-photos",
+        "image_extensions": [".jpg", ".jpeg", ".png", ".bmp", ".gif"],
+    }))
+    assert not (system_workspace / "cpig_database.db").exists()
+    assert not photo_root.exists()
+
+    result = run_script("create_db.py", "--config", str(config_path), cwd=system_workspace)
+    assert result.returncode == 0, result.stderr
+    assert (system_workspace / "cpig_database.db").is_file()
+    assert not photo_root.exists()
+
+    result = run_script(
+        "add_image.py",
+        "--dir",
+        "./photos",
+        "--config",
+        str(config_path),
+        cwd=system_workspace,
+    )
+    assert result.returncode == 0, result.stderr
+    assert photo_root.is_dir()
+    assert all(path.is_file() for path in (system_workspace / "photos").iterdir())
+
+    rows = _db_rows(system_workspace)
+    assert len(rows) == 4
+    for _, _, stored_path in rows:
+        assert not Path(stored_path).is_absolute()
+        assert (photo_root / stored_path).is_file()
+        assert not (system_workspace / stored_path).exists()
+
+    result = run_script(
+        "search_images.py",
+        "--date",
+        "2023-05-17",
+        "--config",
+        str(config_path),
+        cwd=system_workspace,
+    )
+    assert result.returncode == 0, result.stderr
+    assert str(photo_root / "2023/2023-05/2023_05_17__10_30_45.jpg") in result.stdout
+
+    result = run_script("consistence_check.py", "--config", str(config_path), cwd=system_workspace)
+    assert result.returncode == 0, result.stderr
+    assert "Database is consistent." in result.stdout
 
 
 def test_reimport_is_skipped(system_workspace):
