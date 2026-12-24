@@ -1,4 +1,5 @@
 """CLI smoke tests for the src scripts (subprocess against tmp_path)."""
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -23,6 +24,21 @@ def test_create_db_and_add_image(workspace):
     conn.close()
     # identical duplicate one.jpg/two.jpg: only one registration expected
     assert len(rows) >= 2
+
+
+def test_invalid_images_path_stops_script_before_database_creation(workspace):
+    config_path = workspace / ".cpig_config.json"
+    config_path.write_text(json.dumps({
+        "db_path": "./invalid_config.db",
+        "images_path": " ",
+        "image_extensions": [".jpg"],
+    }))
+
+    result = run_script("create_db.py", "--config", str(config_path), cwd=workspace)
+
+    assert result.returncode != 0
+    assert "refusing to continue with default values" in result.stderr
+    assert not (workspace / "invalid_config.db").exists()
 
 
 def test_consistence_check_stats(workspace):
