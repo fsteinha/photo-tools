@@ -402,3 +402,174 @@ def test_store_rejects_non_absolute_root_and_non_integer_uid():
             "1000",
         )
     assert getattr(exc_info.value, "code", None) == "COLLECTIONS_FILE_INVALID"
+
+
+def run_mutation_json(tmp_path, profile_root, record, command, *extra_args, uid=1000):
+    args = collection_args(tmp_path, profile_root, record, uid)
+    return run_script(
+        "collections_tool.py",
+        command,
+        *args,
+        *extra_args,
+        "--output",
+        "json",
+        cwd=tmp_path,
+    )
+
+
+def test_create_then_list_and_rename_and_delete(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+
+    created = run_mutation_json(tmp_path, profile_root, record, "create", "--name", "Favorites")
+    assert created.returncode == 0
+    created_payload = parse_json_output(created)
+    new_id = created_payload["data"]["collection"]["id"]
+    assert created_payload["data"]["collection"]["name"] == "Favorites"
+    assert created_payload["data"]["collection"]["image_count"] == 0
+
+    listed = run_list_json(tmp_path, profile_root, record)
+    assert parse_json_output(listed)["data"]["collection_count"] == 1
+
+    renamed = run_mutation_json(
+        tmp_path, profile_root, record, "rename", "--id", new_id, "--name", "Renamed"
+    )
+    assert renamed.returncode == 0
+    assert parse_json_output(renamed)["data"]["collection"]["name"] == "Renamed"
+
+    deleted = run_mutation_json(tmp_path, profile_root, record, "delete", "--id", new_id)
+    assert deleted.returncode == 0
+    assert parse_json_output(deleted)["data"]["collection"]["id"] == new_id
+    assert parse_json_output(run_list_json(tmp_path, profile_root, record))["data"] == {
+        "collection_count": 0,
+        "collections": [],
+    }
+
+
+def test_create_rejects_empty_or_oversized_name(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+
+    empty = run_mutation_json(tmp_path, profile_root, record, "create", "--name", "   ")
+    assert empty.returncode == 2
+    assert parse_json_output(empty)["error"]["code"] == "INVALID_ARGUMENTS"
+
+    long_name = run_mutation_json(
+        tmp_path, profile_root, record, "create", "--name", "x" * 201
+    )
+    assert long_name.returncode == 2
+
+
+def test_rename_missing_collection_fails_closed(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+
+    result = run_mutation_json(
+        tmp_path, profile_root, record, "rename", "--id", "no-such-id", "--name", "X"
+    )
+    assert result.returncode == 4
+    assert parse_json_output(result)["error"]["code"] == "COLLECTIONS_NOT_FOUND"
+
+
+def test_delete_missing_collection_fails_closed(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+
+    result = run_mutation_json(tmp_path, profile_root, record, "delete", "--id", "no-such-id")
+    assert result.returncode == 4
+    assert parse_json_output(result)["error"]["code"] == "COLLECTIONS_NOT_FOUND"
+
+
+def test_add_and_remove_members_with_dedupe_and_ascending_sort(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    created = run_mutation_json(tmp_path, profile_root, record, "create", "--name", "Trip")
+    new_id = parse_json_output(created)["data"]["collection"]["id"]
+
+    added = run_mutation_json(
+        tmp_path, profile_root, record, "add-members",
+        "--id", new_id,
+        "--image-id", "5",
+        "--image-id", "2",
+        "--image-id", "4",
+    )
+    assert added.returncode == 0
+    assert parse_json_output(added)["data"]["collection"]["image_count"] == 3
+
+    # Adding a repeated ID is a deduplication, not an error.
+    added_again = run_mutation_json(
+        tmp_path, profile_root, record, "add-members",
+        "--id", new_id,
+        "--image-id", "2",
+        "--image-id", "7",
+    )
+    assert added_again.returncode == 0
+    payload = parse_json_output(added_again)["data"]["collection"]
+    assert payload["image_count"] == 4
+
+    # Verify ascending + persisted order.
+    file_path = tmp_path / "collections" / "1000" / f"{record.profile_id}.json"
+    document = json.loads(file_path.read_text())
+    images = document["collections"][0]["image_ids"]
+    assert images == sorted(set(images))
+
+    removed = run_mutation_json(
+        tmp_path, profile_root, record, "remove-members",
+        "--id", new_id,
+        "--image-id", "2",
+        "--image-id", "7",
+        "--image-id", "999",
+    )
+    assert removed.returncode == 0
+    assert parse_json_output(removed)["data"]["collection"]["image_count"] == 2
+
+    document = json.loads(file_path.read_text())
+    images = document["collections"][0]["image_ids"]
+    assert images == [4, 5]
+
+
+def test_add_members_rejects_nonpositive_and_missing_collection(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    created = run_mutation_json(tmp_path, profile_root, record, "create", "--name", "Trip")
+    new_id = parse_json_output(created)["data"]["collection"]["id"]
+
+    # CLI rejects non-positive IDs before reaching the store.
+    bad = run_mutation_json(
+        tmp_path, profile_root, record, "add-members",
+        "--id", new_id,
+        "--image-id", "0",
+    )
+    assert bad.returncode == 2
+
+    missing = run_mutation_json(
+        tmp_path, profile_root, record, "add-members",
+        "--id", "no-such-id",
+        "--image-id", "1",
+    )
+    assert missing.returncode == 4
+    assert parse_json_output(missing)["error"]["code"] == "COLLECTIONS_NOT_FOUND"
+
+
+def test_mutations_fail_closed_on_malformed_file_without_overwriting(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    file_path = tmp_path / "collections" / "1000" / f"{record.profile_id}.json"
+    write_collection_file(file_path, "{")
+    before = file_path.read_text()
+
+    result = run_mutation_json(tmp_path, profile_root, record, "create", "--name", "X")
+    assert result.returncode == 4
+    assert parse_json_output(result)["error"]["code"] == "COLLECTIONS_FILE_INVALID"
+    assert file_path.read_text() == before
+
+
+def test_read_does_not_create_files_on_mutation_free_paths(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+
+    listed = run_list_json(tmp_path, profile_root, record)
+    assert listed.returncode == 0
+    assert not (tmp_path / "collections").exists()
+
+
+def test_unauthorized_mutation_fails_closed(tmp_path):
+    profile_root, record = create_registry(tmp_path, allowed_uids=(1000,))
+
+    result = run_mutation_json(
+        tmp_path, profile_root, record, "create", "--name", "Favorites", uid=2000
+    )
+    assert result.returncode == 2
+    assert parse_json_output(result)["error"]["code"] == "COLLECTIONS_UNAUTHORIZED"

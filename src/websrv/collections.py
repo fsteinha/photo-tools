@@ -137,6 +137,47 @@ def _require_restrictive_permissions(file_stat, dir_stat, label):
         )
 
 
+def _validate_name(name, label="name"):
+    if not isinstance(name, str) or not name.strip():
+        raise CliToolError(
+            "INVALID_ARGUMENTS",
+            f"The {label} must be a non-empty string.",
+            2,
+        )
+    if len(name) > _MAX_NAME_LENGTH:
+        raise CliToolError(
+            "INVALID_ARGUMENTS",
+            f"The {label} is too long.",
+            2,
+        )
+    return name.strip()
+
+
+def _validate_image_ids(values, label="image_id"):
+    if not isinstance(values, list) or not values:
+        raise CliToolError(
+            "INVALID_ARGUMENTS",
+            f"At least one --{label} value is required.",
+            2,
+        )
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise CliToolError(
+                "INVALID_ARGUMENTS",
+                f"{label} values must be positive integers.",
+                2,
+            )
+    return list(values)
+
+
+def _summary(collection):
+    return {
+        "id": collection["id"],
+        "name": collection["name"],
+        "image_count": len(collection["image_ids"]),
+    }
+
+
 class CollectionsStore:
     "Resolve and validate the collection file for one UID and profile."""
 
@@ -194,13 +235,17 @@ class CollectionsStore:
         self.profile_id = record.profile_id
         self.file_path = self.collections_root / str(self.uid) / f"{self.profile_id}.json"
 
-    def list_collections(self):
-        "Return validated collections: identifiers, names, and image-count summaries."""
+    def _read_validated_document(self):
         file_path = self.file_path
         try:
             file_stat = file_path.lstat()
         except FileNotFoundError:
-            return {"collection_count": 0, "collections": []}
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "uid": self.uid,
+                "profile_id": self.profile_id,
+                "collections": [],
+            }
         except OSError as error:
             raise CliToolError(
                 "COLLECTIONS_UNAVAILABLE",
@@ -302,13 +347,110 @@ class CollectionsStore:
                     4,
                 )
             seen_ids.add(validated["id"])
-            collections.append({
-                "id": validated["id"],
-                "name": validated["name"],
-                "image_count": len(validated["image_ids"]),
-            })
+            collections.append(validated)
 
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "uid": self.uid,
+            "profile_id": self.profile_id,
+            "collections": collections,
+        }
+
+    def _write_document(self, document):
+        file_path = self.file_path
+        try:
+            file_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            file_path.write_text(
+                json.dumps(document, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            os.chmod(file_path, 0o600)
+            os.chmod(file_path.parent, 0o700)
+        except OSError as error:
+            raise CliToolError(
+                "COLLECTIONS_UNAVAILABLE",
+                "The collection file could not be written.",
+                4,
+            ) from error
+        return self._read_validated_document()
+
+    def _require_collection(self, document, collection_id):
+        if not isinstance(collection_id, str) or not collection_id.strip():
+            raise CliToolError(
+                "INVALID_ARGUMENTS",
+                "The collection ID must be a non-empty string.",
+                2,
+            )
+        for index, collection in enumerate(document["collections"]):
+            if collection["id"] == collection_id:
+                return index, collection
+        raise CliToolError(
+            "COLLECTIONS_NOT_FOUND",
+            f"Collection '{collection_id}' does not exist.",
+            4,
+        )
+
+    def list_collections(self):
+        "Return validated collections as summary dicts."""
+        document = self._read_validated_document()
+        collections = [_summary(collection) for collection in document["collections"]]
         return {
             "collection_count": len(collections),
             "collections": collections,
         }
+
+    def create_collection(self, name):
+        "Create a new collection with a server-generated UUIDv4 identifier."""
+        clean_name = _validate_name(name)
+        document = self._read_validated_document()
+        existing_ids = {collection["id"] for collection in document["collections"]}
+        new_id = str(uuid.uuid4())
+        while new_id in existing_ids:
+            new_id = str(uuid.uuid4())
+        document["collections"].append({
+            "id": new_id,
+            "name": clean_name,
+            "image_ids": [],
+        })
+        document = self._write_document(document)
+        _, collection = self._require_collection(document, new_id)
+        return {"collection": _summary(collection)}
+
+    def rename_collection(self, collection_id, name):
+        clean_name = _validate_name(name)
+        document = self._read_validated_document()
+        index, _ = self._require_collection(document, collection_id)
+        document["collections"][index]["name"] = clean_name
+        document = self._write_document(document)
+        _, collection = self._require_collection(document, collection_id)
+        return {"collection": _summary(collection)}
+
+    def delete_collection(self, collection_id):
+        document = self._read_validated_document()
+        index, collection = self._require_collection(document, collection_id)
+        summary = _summary(collection)
+        del document["collections"][index]
+        document = self._write_document(document)
+        return {"collection": summary}
+
+    def add_members(self, collection_id, image_ids):
+        ids = _validate_image_ids(image_ids)
+        document = self._read_validated_document()
+        index, collection = self._require_collection(document, collection_id)
+        merged = sorted(set(collection["image_ids"]) | set(ids))
+        document["collections"][index]["image_ids"] = merged
+        document = self._write_document(document)
+        _, updated = self._require_collection(document, collection_id)
+        return {"collection": _summary(updated)}
+
+    def remove_members(self, collection_id, image_ids):
+        ids = _validate_image_ids(image_ids)
+        document = self._read_validated_document()
+        index, collection = self._require_collection(document, collection_id)
+        drop = set(ids)
+        document["collections"][index]["image_ids"] = [
+            value for value in collection["image_ids"] if value not in drop
+        ]
+        document = self._write_document(document)
+        _, updated = self._require_collection(document, collection_id)
+        return {"collection": _summary(updated)}

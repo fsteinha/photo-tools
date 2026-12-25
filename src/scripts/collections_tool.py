@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read per-user, per-profile collections from the persistent collections volume."""
+"""Manage per-user, per-profile collections in the persistent collections volume."""
 
 import argparse
 import sys
@@ -38,6 +38,16 @@ class _CollectionsArgumentParser(CliArgumentParser):
         super().error(message)
 
 
+def _positive_int(value):
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Value must be an integer.") from error
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("Value must be a positive integer.")
+    return parsed
+
+
 def _add_common_arguments(parser):
     parser.add_argument(
         "--collections-root",
@@ -63,31 +73,108 @@ def _add_common_arguments(parser):
 
 def parse_args(argv=None):
     parser = _CollectionsArgumentParser(
-        description="Read per-user, per-profile collections."
+        description="Manage per-user, per-profile collections."
     )
     commands = parser.add_subparsers(
         dest="command",
         required=True,
         parser_class=_CollectionsArgumentParser,
     )
+
     list_parser = commands.add_parser(
         "list",
         help="List collections for an authorized UID and profile.",
     )
     _add_common_arguments(list_parser)
+
+    create_parser = commands.add_parser(
+        "create",
+        help="Create a new collection.",
+    )
+    _add_common_arguments(create_parser)
+    create_parser.add_argument("--name", required=True)
+
+    rename_parser = commands.add_parser(
+        "rename",
+        help="Rename an existing collection.",
+    )
+    _add_common_arguments(rename_parser)
+    rename_parser.add_argument("--id", required=True)
+    rename_parser.add_argument("--name", required=True)
+
+    delete_parser = commands.add_parser(
+        "delete",
+        help="Delete an existing collection (never touches photos or database rows).",
+    )
+    _add_common_arguments(delete_parser)
+    delete_parser.add_argument("--id", required=True)
+
+    add_parser = commands.add_parser(
+        "add-members",
+        help="Add stable integer image IDs to a collection.",
+    )
+    _add_common_arguments(add_parser)
+    add_parser.add_argument("--id", required=True)
+    add_parser.add_argument(
+        "--image-id",
+        action="append",
+        required=True,
+        type=_positive_int,
+        metavar="IMAGE_ID",
+        help="Stable positive integer image ID (repeatable).",
+    )
+
+    remove_parser = commands.add_parser(
+        "remove-members",
+        help="Remove stable integer image IDs from a collection.",
+    )
+    _add_common_arguments(remove_parser)
+    remove_parser.add_argument("--id", required=True)
+    remove_parser.add_argument(
+        "--image-id",
+        action="append",
+        required=True,
+        type=_positive_int,
+        metavar="IMAGE_ID",
+        help="Stable positive integer image ID (repeatable).",
+    )
+
     return parser.parse_args(argv)
 
 
 def _run(args):
-    if args.command != "list":
-        raise CliToolError("INVALID_ARGUMENTS", "Unsupported collections operation.", 2)
     store = CollectionsStore(
         args.collections_root,
         args.profile_root,
         args.profile_id,
         args.uid,
     )
-    return store.list_collections()
+    if args.command == "list":
+        return store.list_collections()
+    if args.command == "create":
+        return store.create_collection(args.name)
+    if args.command == "rename":
+        return store.rename_collection(args.id, args.name)
+    if args.command == "delete":
+        return store.delete_collection(args.id)
+    if args.command == "add-members":
+        return store.add_members(args.id, args.image_id)
+    if args.command == "remove-members":
+        return store.remove_members(args.id, args.image_id)
+    raise CliToolError("INVALID_ARGUMENTS", "Unsupported collections operation.", 2)
+
+
+def _format_text(result):
+    if "collections" in result:
+        lines = [
+            f"{item['name']} ({item['image_count']} images)"
+            for item in result["collections"]
+        ]
+        return "\n".join(lines) if lines else "No collections."
+    collection = result.get("collection")
+    if not collection:
+        return "OK"
+    return f"{collection['name']} ({collection['image_count']} images)"
 
 
 def main(argv=None):
@@ -95,14 +182,6 @@ def main(argv=None):
     if args.output == "json":
         return execute_json(CliOutput(args.output), lambda: _run(args))
     return execute_text(lambda: print(_format_text(_run(args))))
-
-
-def _format_text(result):
-    lines = [
-        f"{item['name']} ({item['image_count']} images)"
-        for item in result["collections"]
-    ]
-    return "\n".join(lines) if lines else "No collections."
 
 
 if __name__ == "__main__":

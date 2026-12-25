@@ -104,7 +104,7 @@ This plan turns the [web server concept](./webserver-concept.md) into sequenced,
 | Task ID | Task | Requirements | Status | Completion / evidence |
 |---|---|---|---|---|
 | P4-T01 | Implement a collections tool storing collection metadata and member IDs outside SQLite in the dedicated persistent collections volume, partitioned by container-local UID and profile ID and owned by the unprivileged web-service account. | FR-003, FR-011, FR-012, NFR-003, NFR-007, NFR-008 | Done | Implementation result in [P4-T01 plan](./p4-t01-plan.md): `src/websrv/collections.py` + `photo-collections` CLI; 15 focused tests, full suite 222 passed. |
-| P4-T02 | Support list, create, rename, delete, add-members, and remove-members as independent CLI operations. | FR-011, FR-012, FR-013, NFR-008 | Not started | — |
+| P4-T02 | Support list, create, rename, delete, add-members, and remove-members as independent CLI operations. | FR-011, FR-012, FR-013, NFR-008 | Done | Implementation result in [P4-T02 plan](./p4-t02-plan.md): 5 new subcommands in `photo-collections`; 24 focused tests, full suite 231 passed. |
 | P4-T03 | Use atomic writes and concurrency protection. Reject malformed files and report errors rather than replacing them with empty collections. | FR-012, NFR-003, NFR-005, NFR-007 | Not started | — |
 | P4-T04 | Report stale image references and allow their removal without affecting database records or photo files. | FR-012, NFR-005, NFR-007 | Not started | — |
 | P4-T05 | Extend `set_tags.py` or add a batch tool to set tags on selected stable image IDs in one operation. | FR-008, FR-014, NFR-008 | Not started | — |
