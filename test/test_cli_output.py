@@ -1,5 +1,6 @@
 """JSON CLI contract tests using throwaway subprocess workspaces."""
 
+from contextlib import closing
 import json
 import shutil
 import sqlite3
@@ -217,7 +218,9 @@ def test_json_consistency_failure_returns_domain_exit_code(workspace):
 
 def test_json_import_rejects_outdated_schema(workspace):
     config_path = _write_config(workspace)
-    with sqlite3.connect(workspace / "cpig_database.db") as connection:
+    with closing(
+        sqlite3.connect(workspace / "cpig_database.db")
+    ) as connection, connection:
         connection.execute(
             "CREATE TABLE images (id INTEGER PRIMARY KEY, md5_hash TEXT, "
             "image_hash TEXT, path TEXT UNIQUE)"
@@ -355,7 +358,9 @@ def test_json_consistency_reports_duplicate_deletion(workspace):
         str(config_path),
         cwd=workspace,
     )
-    with sqlite3.connect(workspace / "cpig_database.db") as connection:
+    with closing(
+        sqlite3.connect(workspace / "cpig_database.db")
+    ) as connection, connection:
         md5_hash, image_hash, stored_path = connection.execute(
             "SELECT md5_hash, image_hash, path FROM images"
         ).fetchone()

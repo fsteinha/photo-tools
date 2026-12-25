@@ -17,7 +17,8 @@ dependencies = [
 photo-add-image = "scripts.add_image:main"
 photo-search-images = "scripts.search_images:main"
 photo-set-tags = "scripts.set_tags:main"
+photo-profile-tool = "scripts.profile_tool:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-packages = ["lib", "scripts"]
+packages = ["lib", "scripts", "websrv"]

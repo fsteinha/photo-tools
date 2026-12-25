@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -216,9 +217,8 @@ def test_delete_file_entry_removes_row(fresh_db, tmp_path):
     make_jpeg(photo, "2023:05:17 10:30:45", "red")
     fresh_db.insert_image(str(photo))
     md5 = _md5_from_db(fresh_db)
-    with sqlite3.connect(fresh_db.file_name) as conn:
+    with closing(sqlite3.connect(fresh_db.file_name)) as conn, conn:
         stored = conn.execute("SELECT path FROM images LIMIT 1").fetchone()[0]
-    conn.close()
     assert fresh_db.delete_file_entry(md5, stored) is True
     assert fresh_db.find_photo_by_md5(md5) == []
 
@@ -228,7 +228,7 @@ def test_delete_file_entry_reports_filesystem_failure(fresh_db, tmp_path, monkey
     make_jpeg(photo, "2023:05:17 10:30:45", "red")
     fresh_db.insert_image(str(photo))
     md5 = _md5_from_db(fresh_db)
-    with sqlite3.connect(fresh_db.file_name) as conn:
+    with closing(sqlite3.connect(fresh_db.file_name)) as conn, conn:
         stored = conn.execute("SELECT path FROM images LIMIT 1").fetchone()[0]
 
     def fail_remove(_path):
