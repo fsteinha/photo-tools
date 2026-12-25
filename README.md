@@ -31,41 +31,95 @@ python3 -m pip install -r requirements.txt
 
 ## Configuration
 
-Default configuration file:
+All photo-operation CLIs require `--config` with an absolute path to an
+existing JSON config. They do not create a default config when one is missing;
+`Config.default_config_path()` is available to programmatic callers but is not
+an implicit CLI default.
 
-```text
-~/.config/photo-tools/config.json
-```
-
-The configuration is created and maintained by the `Config` class in
-`src/lib/config.py` (`Config.default_config_path()` / `default_config_dir()`).
-Every tool script loads its configuration through this class: before doing any
-work, scripts call `Config.ensure_file()`, which creates the config file with
-defaults in the default location if it is missing (parent directories included).
-Existing config files are never overwritten.
-
-Default settings from `src/lib/config.py`:
+### Config fields
 
 ```json
 {
-  "db_path": "./cpig_database.db",
+  "db_path": "/srv/photo-tools/catalogs/library.db",
+  "images_path": "/srv/photo-tools/photos/library",
   "image_extensions": [".jpg", ".jpeg", ".png", ".bmp", ".gif"]
 }
 ```
 
-- `db_path`: path to the SQLite database (relative paths resolve against the
-  current working directory).
-- `image_extensions`: file extensions treated as images.
+- `db_path` is the absolute path to the SQLite database file.
+- `images_path` may be an absolute photo-root path or `null`. If the key is
+  missing or `null`, photos use legacy storage beside the database. With a
+  configured photo root, stored relative image paths are looked up there first
+  and then beside the database as a legacy fallback. Changing this setting
+  does not move photos or rewrite paths stored in SQLite.
+- `image_extensions` must be a list of strings in the config. The current
+  database runtime accepts `.jpg`, `.jpeg`, `.png`, `.bmp`, `.gif`, and
+  `.tiff`, case-insensitively. The runtime currently uses this fixed list rather
+  than the list in the config, so editing `image_extensions` does not change
+  which files are accepted.
 
-You can point a script at a different config file with `--config` (e.g.
-`python3 src/scripts/add_image.py --dir ./photos --config /path/to/config.json`).
+The config path, `db_path`, non-null `images_path`, and import source paths
+(`--photo` or `--dir`) must be absolute. Relative paths are rejected so
+behavior does not depend on the caller's working directory. Config loading
+does not create the database or photo directories.
 
-The configuration can be created explicitly with:
+### Create and inspect a config
+
+Create a config explicitly with absolute paths:
 
 ```bash
-python3 src/lib/config.py --create
-# or with a custom database path:
-python3 src/lib/config.py --create --db-path /path/to/database.db
+python3 src/lib/config.py --create \
+  --config /absolute/path/config.json \
+  --db-path /absolute/path/database.db \
+  --images-path /absolute/path/photos
+```
+
+Omit `--images-path` to select legacy photo storage. The command creates the
+config file and its parent directory, but does not create the database or photo
+root. It refuses to overwrite an existing config. To inspect and validate an
+existing config without modifying it:
+
+```bash
+python3 src/lib/config.py --config /absolute/path/config.json
+```
+
+This is the local CLI config utility, not a complete data-directory or
+Docker/web setup command.
+
+### Migrate a config with relative paths
+
+Back up the config, database, and photo data before changing path settings.
+Current CLIs reject relative `db_path` and `images_path` values; they do not
+automatically convert them. To preserve the existing locations:
+
+1. Determine the actual database and photo locations currently in use. Before
+   the absolute-path requirement, relative values were resolved against the
+   process working directory, not the config file's directory. If tools were
+   run from different directories, verify the intended targets rather than
+   assuming one base directory.
+2. Replace `db_path` with the absolute path to the same database file. Replace
+   a non-null `images_path` with the absolute path to the same photo root.
+   Keep `images_path` missing or `null` to retain legacy storage beside the
+   database.
+3. Do not edit image paths stored in SQLite or move files just to convert the
+   config. The stored image paths are relative; when a photo root is configured,
+   the runtime checks that root first and the database directory second.
+4. Validate the edited config:
+
+   ```bash
+   python3 src/lib/config.py --config /absolute/path/config.json
+   ```
+
+5. Run a read-only operation with the same absolute config path, for example
+   `consistence_check.py --get-stats`, before resuming normal operations.
+
+For example, tools can be run from an unrelated current directory by supplying
+absolute paths to both the script and config:
+
+```bash
+cd /tmp
+python3 /absolute/path/photo-tools/src/scripts/consistence_check.py \
+  --get-stats --config /absolute/path/config.json
 ```
 
 ## User Interface
@@ -77,38 +131,61 @@ The CLI is exposed through several launchable scripts in `src/scripts/`.
 ### General CLI behavior
 
 - Each script uses `argparse` for command-line arguments.
-- Most scripts accept a `--config` option to load a JSON config file.
+- All photo-operation scripts require `--config` with an absolute path to an
+  existing JSON config file.
 - Output is printed directly to the terminal.
 - `argcomplete` support is included for optional shell tab completion if configured.
+
+The web-invoked tools (`create_db.py`, `add_image.py`, `consistence_check.py`,
+`search_images.py`, and `set_tags.py`) also accept `--output json`. Text output
+remains the default. JSON mode writes one versioned document to stdout and
+sends diagnostics to stderr:
+
+```bash
+python3 src/scripts/search_images.py --date 2023-05-17 \
+  --config /absolute/path/config.json --output json
+```
+
+Successful results use `{"schema_version": 1, "ok": true, "data": {...}}`.
+Handled errors use `{"schema_version": 1, "ok": false, "error": {"code": "...",
+"message": "..."}}`; operation-specific result fields are documented in the
+[P1-T04 CLI contract plan](websrv/doc/p1-t04-plan.md).
+
+In JSON mode, exit codes are `0` for a completed operation, `2` for invalid
+arguments/configuration, `3` for an expected unsuccessful domain result, and
+`4` for an operational failure. A search with no matches and an import that
+completes with skipped files are successful operations; their results describe
+the empty/partial outcome.
 
 ## Main Scripts and Usage
 
 ### Create database
 
 ```bash
-python3 src/scripts/create_db.py
+python3 src/scripts/create_db.py --config /absolute/path/config.json
 ```
-
-Works without a config file too (falls back to the default database path `./cpig_database.db`).
 
 ### Add images
 
 Add a single image:
 
 ```bash
-python3 src/scripts/add_image.py --photo /path/to/image.jpg
+python3 src/scripts/add_image.py --photo /absolute/path/image.jpg \
+  --config /absolute/path/config.json
 ```
 
 Add all files from a directory recursively:
 
 ```bash
-python3 src/scripts/add_image.py --dir /path/to/directory
+python3 src/scripts/add_image.py --dir /absolute/path/directory \
+  --config /absolute/path/config.json
 ```
 
 Dry run mode (no filesystem or database changes):
 
 ```bash
-python3 src/scripts/add_image.py --dir /path/to/directory --dryrun
+python3 src/scripts/add_image.py --dir /absolute/path/directory --dryrun \
+  --config /absolute/path/config.json
 ```
 
 `add_image.py` logs every entry (including skipped images, with the reason) to the shared log file `photo-tools.log` and to stdout. Skipped images are summarized and logged with the reason (e.g. missing EXIF or already registered).
@@ -116,7 +193,8 @@ python3 src/scripts/add_image.py --dir /path/to/directory --dryrun
 Tags can be stored alongside the image:
 
 ```bash
-python3 src/scripts/add_image.py --dir /path/to/directory --tags family,beach
+python3 src/scripts/add_image.py --dir /absolute/path/directory --tags family,beach \
+  --config /absolute/path/config.json
 ```
 
 `add_image.py` refuses to run against a database whose schema is out of date (see below).
@@ -124,10 +202,11 @@ python3 src/scripts/add_image.py --dir /path/to/directory --tags family,beach
 ### Check database consistency
 
 ```bash
-python3 src/scripts/consistence_check.py --get-stats --check-doubles
+python3 src/scripts/consistence_check.py --get-stats --check-doubles \
+  --config /absolute/path/config.json
 ```
 
-Uses the same config as `add_image.py` (falls back to defaults when missing).
+Uses the same explicit config format as `add_image.py`.
 
 Available options:
 - `--get-stats`: print database statistics
@@ -140,10 +219,10 @@ Available options:
 ### Search images
 
 ```bash
-python3 src/scripts/search_images.py --config ./.cpig_config.json
-python3 src/scripts/search_images.py --date 2023-05-17 --config ./.cpig_config.json
-python3 src/scripts/search_images.py --from 2023-01-01 --to 2023-12-31 --config ./.cpig_config.json
-python3 src/scripts/search_images.py --tags family,beach --config ./.cpig_config.json
+python3 src/scripts/search_images.py --config /absolute/path/config.json
+python3 src/scripts/search_images.py --date 2023-05-17 --config /absolute/path/config.json
+python3 src/scripts/search_images.py --from 2023-01-01 --to 2023-12-31 --config /absolute/path/config.json
+python3 src/scripts/search_images.py --tags family,beach --config /absolute/path/config.json
 ```
 
 Prints one image path per line. Dates come from the EXIF creation time (`creation_date`, `YYYY-MM-DD`); rows without EXIF are excluded from date searches. Tag searches require all given tags to be present (AND match).
@@ -151,8 +230,8 @@ Prints one image path per line. Dates come from the EXIF creation time (`creatio
 ### Set tags
 
 ```bash
-python3 src/scripts/set_tags.py --id 5 --tags family,vacation --config ./.cpig_config.json
-python3 src/scripts/set_tags.py --name 2023_05_17__10_30_45 --tags vacation --config ./.cpig_config.json
+python3 src/scripts/set_tags.py --id 5 --tags family,vacation --config /absolute/path/config.json
+python3 src/scripts/set_tags.py --name 2023_05_17__10_30_45 --tags vacation --config /absolute/path/config.json
 ```
 
 Looks up the image by DB row ID (`--id`) or by its filename stem (`--name`, e.g. `2023_05_17__10_30_45`).

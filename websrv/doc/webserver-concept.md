@@ -37,27 +37,7 @@
 
 ## 2. Current project baseline
 
-The project is currently a Python CLI application; the README explicitly says that it has no graphical interface. The package metadata identifies `photo-tools` version `0.1.0`, requires Python 3.9 or newer, and declares `argcomplete`, `imagehash`, and `Pillow`.
-
-The current tools and library cover part of the requirements:
-
-- `src/scripts/create_db.py` creates the SQLite database.
-- `src/scripts/add_image.py` adds a photo or recursively imports a directory, with optional tags.
-- `src/scripts/consistence_check.py` checks statistics, unregistered and missing files, duplicate images, and schema status.
-- `src/scripts/search_images.py` searches by date range and tags.
-- `src/scripts/set_tags.py` sets tags for an image by row ID or filename stem.
-- `src/lib/cpigdb.py` provides the database operations used by these scripts.
-- `src/lib/config.py` currently reads a JSON config with `db_path` and `image_extensions`.
-
-The installed console entry points in `src/photo_tools.egg-info/entry_points.txt` include add, search, and set-tags only. The other scripts are currently run directly. No web server or files currently exist under `src/websrv/`.
-
-Important gaps and constraints:
-
-1. `CPigDb.insert_image` currently stores photos under a year/month layout relative to the database's parent directory. A separately configurable photo root is not supported yet.
-2. The database stores `creation_date` as `YYYY-MM-DD`, which is sufficient to construct the requested date tree, but there is no tree-listing tool or web-oriented image listing interface.
-3. There are no tools for listing database images in pages, creating/deleting collections, downloading collections, or safely staging browser uploads.
-4. `Config.ensure_file()` creates a default configuration when a file is missing. The web setup flow must detect missing configuration before calling it, or it would bypass the required assistant.
-5. `Config` is a singleton. A web process handling multiple configs must explicitly reload config state or, preferably, run each script in a separate process with the selected config path.
+For the current repository baseline, implementation status, and completed work, see the [web server implementation plan](./webserver-implementation-plan.md). This concept captures requirements and target architecture; the implementation plan is the source of truth for project progress.
 
 ## 3. Proposed architecture
 

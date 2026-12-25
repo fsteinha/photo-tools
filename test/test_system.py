@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import SRC, PYTHON, run_script, make_jpeg
+from conftest import SRC, PYTHON, run_script as _run_script, make_jpeg
 
 pytest.importorskip("PIL")
 
@@ -25,6 +25,17 @@ EXIF_PHOTOS = [
     ("shot_2022_01.jpg", "2022:01:01 00:00:00", "green"),
     ("shot_2024_12.jpg", "2024:12:31 23:59:59", "yellow"),
 ]
+
+
+def run_script(script, *args, cwd=None):
+    working_dir = Path(cwd or Path.cwd())
+    resolved_args = list(args)
+    for index, argument in enumerate(resolved_args[:-1]):
+        if argument in {"--config", "--dir", "--photo"}:
+            path = Path(resolved_args[index + 1])
+            if not path.is_absolute():
+                resolved_args[index + 1] = str((working_dir / path).resolve())
+    return _run_script(script, *resolved_args, cwd=cwd)
 
 
 def _make_no_exif_jpeg(path: Path) -> None:
@@ -43,6 +54,11 @@ def system_workspace(tmp_path, monkeypatch):
     for name, date, color in EXIF_PHOTOS:
         make_jpeg(photos / name, date, color)
     _make_no_exif_jpeg(photos / "no_exif.jpg")
+    (tmp_path / ".cpig_config.json").write_text(json.dumps({
+        "db_path": str(tmp_path / "cpig_database.db"),
+        "images_path": None,
+        "image_extensions": [".jpg", ".jpeg", ".png", ".bmp", ".gif"],
+    }))
     return tmp_path
 
 
@@ -62,7 +78,7 @@ def _db_rows(workspace: Path):
 def test_create_db_and_add_sorts_by_exif(system_workspace, include_images_path):
     config_path = system_workspace / ".cpig_config.json"
     config_data = {
-        "db_path": "./cpig_database.db",
+        "db_path": str(system_workspace / "cpig_database.db"),
         "image_extensions": [".jpg", ".jpeg", ".png", ".bmp", ".gif"],
     }
     if include_images_path:
@@ -107,8 +123,8 @@ def test_new_database_and_photo_root_cli_flow(system_workspace):
     config_path = system_workspace / ".separate-root-config.json"
     photo_root = system_workspace / "external-photos"
     config_path.write_text(json.dumps({
-        "db_path": "./cpig_database.db",
-        "images_path": "./external-photos",
+        "db_path": str(system_workspace / "cpig_database.db"),
+        "images_path": str(photo_root),
         "image_extensions": [".jpg", ".jpeg", ".png", ".bmp", ".gif"],
     }))
     assert not (system_workspace / "cpig_database.db").exists()
@@ -298,7 +314,10 @@ def test_add_image_aborts_on_outdated_schema(system_workspace):
     conn.commit()
     conn.close()
     config = system_workspace / ".cpig_config.json"
-    config.write_text('{"db_path": "./cpig_database.db", "image_extensions": [".jpg"]}')
+    config.write_text(json.dumps({
+        "db_path": str(system_workspace / "cpig_database.db"),
+        "image_extensions": [".jpg"],
+    }))
 
     r = run_script("add_image.py", "--dir", "./photos",
                    "--config", "./.cpig_config.json", cwd=system_workspace)

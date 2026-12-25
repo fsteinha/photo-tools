@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import argparse
 import argcomplete
 
 import sys
@@ -9,8 +8,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 from lib.cpigdb import CPigDb
-from lib.config import Config
 from lib.logger import get_logger
+from lib.cli_output import (
+    CliArgumentParser,
+    CliOutput,
+    CliToolError,
+    add_output_argument,
+    absolute_path,
+    execute_json,
+    execute_text,
+    load_required_config,
+)
 
 FUNCTION_NAME = "consistence_check"
 
@@ -99,19 +107,112 @@ def delete_double_files(db:CPigDb, b_info= True, b_verbose = False):
 
 # script functions
 
-def main():
-    args = parse_args()
+def _configured_db(config_path):
+    config = load_required_config(config_path)
+    return CPigDb(config.get_db_path(), config.get_images_path())
 
-    # Handle configuration
-    config = Config(args.config)
-    config.ensure_file()
+
+def _active_db_errors(db):
+    return {key for key, value in db.d_error.items() if value is not None}
+
+
+def _raise_for_new_database_errors(db, previous_errors):
+    current_errors = _active_db_errors(db) - previous_errors
+    if db.ERROR_DATABASE_INTEGRITY in current_errors:
+        raise CliToolError(
+            "DATABASE_OPERATION_FAILED",
+            "A database operation could not be completed.",
+            4,
+        )
+
+
+def _run_json(args):
+    db = _configured_db(args.config)
+    schema_status = db.get_schema_status()
+    if schema_status["issues"] == ["database unavailable"]:
+        raise CliToolError(
+            "DATABASE_OPERATION_FAILED",
+            "The database schema could not be inspected.",
+            4,
+        )
+    if not schema_status["ok"]:
+        if args.repair:
+            if db.repair_schema():
+                schema_status = db.get_schema_status()
+            else:
+                raise CliToolError(
+                    "SCHEMA_REPAIR_FAILED",
+                    "The database schema could not be repaired.",
+                    4,
+                )
+        if not schema_status["ok"]:
+            raise CliToolError(
+                "SCHEMA_OUTDATED",
+                "The database schema is outdated; use --repair to update it.",
+                3,
+                details={"issues": schema_status["issues"]},
+            )
+
+    consistent = db.consistency_check()
+    if not consistent and db.get_error() == db.ERROR_DATABASE_INTEGRITY:
+        raise CliToolError(
+            "DATABASE_OPERATION_FAILED",
+            "The database consistency check could not be completed.",
+            4,
+        )
+    data = {"schema": schema_status, "consistent": consistent}
+    if args.get_stats:
+        previous_errors = _active_db_errors(db)
+        data["stats"] = db.get_stats()
+        _raise_for_new_database_errors(db, previous_errors)
+    if args.get_unregistered_files:
+        data["unregistered_files"] = len(db.get_unregistered_files())
+    if args.check_doubles:
+        previous_errors = _active_db_errors(db)
+        doubles = db.find_doubles_by_md5()
+        _raise_for_new_database_errors(db, previous_errors)
+        data["doubles"] = {
+            "groups": len(doubles),
+            "duplicate_entries": sum(max(0, len(paths) - 1) for _, paths in doubles),
+        }
+    if args.delete_doubles:
+        previous_errors = _active_db_errors(db)
+        doubles = db.find_doubles_by_md5()
+        _raise_for_new_database_errors(db, previous_errors)
+        deleted = 0
+        for md5_hash, paths in doubles:
+            for path in paths[1:]:
+                if not db.delete_file_entry(md5_hash, path):
+                    raise CliToolError(
+                        "DATABASE_OPERATION_FAILED",
+                        "Duplicate entries could not be deleted.",
+                        4,
+                    )
+                deleted += 1
+        data["deleted_duplicates"] = deleted
+
+    if not data["consistent"]:
+        raise CliToolError(
+            "CONSISTENCY_FAILED",
+            "The database consistency check failed.",
+            3,
+            details={
+                "error_code": db.get_error(),
+                "unregistered_files": len(db.get_unregistered_files()),
+                "lost_files": len(db.lost_files),
+            },
+        )
+    return data
+
+
+def _run_text(args):
+    config = load_required_config(args.config)
 
     db = CPigDb(config.get_db_path(), config.get_images_path())
     if db.get_error() != db.ERROR_STAT_NONE:
         log(f"Error opening database: {db.get_error()}", severity="error")
         return
 
-    # Schema stand check
     schema_status = db.get_schema_status()
     if not schema_status["ok"]:
         if args.repair:
@@ -130,33 +231,37 @@ def main():
         log(f"Database consistency check failed {db.get_error()}.", severity="error")
     else:
         log("Database is consistent.", severity="success")
-    
+
     if args.get_stats:
         get_stats(db, b_verbose=args.verbose)
-    
     if args.get_unregistered_files:
         get_unregistered_files(db, b_verbose=args.verbose)
-    
     if args.check_doubles:
         get_double_files(db, b_verbose=args.verbose)
-        
     if args.delete_doubles:
         delete_double_files(db, b_verbose=args.verbose)
 
 
+def main():
+    args = parse_args()
+    if args.output == "json":
+        return execute_json(CliOutput(args.output), lambda: _run_json(args))
+    return execute_text(lambda: _run_text(args))
+
+
 def parse_args():
-    parser = argparse.ArgumentParser(description="Check database consistency.")
+    parser = CliArgumentParser(description="Check database consistency.")
     parser.add_argument("-v", "--verbose", action="store_true", help="verbose")
     parser.add_argument("--get-stats", action="store_true", help="Get database statistics.")
     parser.add_argument("--repair", action="store_true", help="Repair the database schema to the current stand.")
     parser.add_argument("--get-unregistered-files", action="store_true", help="Get unregistered files.") 
     parser.add_argument("--check-doubles", action="store_true", help="Check for doubles") 
     parser.add_argument("--delete-doubles", action="store_true", help="Generate a delete script for doubles") 
-    parser.add_argument('--config', default=Config.default_config_path(), type=str, help='Path to configuration file')
-    
+    parser.add_argument('--config', required=True, type=absolute_path, help='Absolute path to configuration file')
+    add_output_argument(parser)
     argcomplete.autocomplete(parser)
     return parser.parse_args()
 
             
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

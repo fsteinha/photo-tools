@@ -109,10 +109,10 @@ class Logger(logging.Logger, metaclass=CSingletonMeta):
         self.propagate = False
         self.log_file = log_file
 
-        console = logging.StreamHandler(sys.stdout)
-        console.setLevel(logging.DEBUG)
-        console.setFormatter(_ColoredFormatter())
-        self.addHandler(console)
+        self.console_handler = logging.StreamHandler(sys.stdout)
+        self.console_handler.setLevel(logging.DEBUG)
+        self.console_handler.setFormatter(_ColoredFormatter())
+        self.addHandler(self.console_handler)
 
         self.file_handler = None
         try:
@@ -137,6 +137,10 @@ class Logger(logging.Logger, metaclass=CSingletonMeta):
         )
         record.color = entry.color
         self.handle(record)
+
+    def set_console_stream(self, stream):
+        """Route console log entries to *stream*."""
+        self.console_handler.setStream(stream)
 
     def log_entry(self, entry, source=None):
         """Log a pre-built :class:`LogEntry`."""

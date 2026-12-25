@@ -8,6 +8,8 @@
 
 **Scope:** Refactor `CPigDb` and the scripts that use it so new imports can be stored independently of the SQLite database. Preserve existing database rows and file locations without an automatic migration.
 
+**Historical note:** P1-T05 later superseded this task's acceptance of relative configured photo roots. Current CLI configs require an absolute `images_path` when it is non-null; a missing or null value retains legacy mode. See the [P1-T05 plan](./p1-t05-plan.md).
+
 ## Storage and compatibility contract
 
 | Configured `images_path` | Import destination | Existing relative database paths |

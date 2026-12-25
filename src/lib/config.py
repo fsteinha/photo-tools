@@ -13,6 +13,7 @@ import json
 import os
 import argparse
 import argcomplete
+import sys
 from typing import Optional
 from lib.csingleton import CSingletonMeta
 
@@ -56,7 +57,7 @@ class Config(metaclass = CSingletonMeta):
         """Create default configuration (in-memory; does not write a file)."""
         if getattr(self, "path_to_cfg", None) is None:
             self.path_to_cfg = self.default_config_path()
-        self.db_path = self.VAL_DEFAULT_DB_PATH
+        self.db_path = os.path.abspath(self.VAL_DEFAULT_DB_PATH)
         self.images_path = self.VAL_DEFAULT_IMAGES_PATH
         self.image_extensions = self.VAL_DEFAULT_IMAGE_EXTENSIONS
         self.settings = {
@@ -69,8 +70,8 @@ class Config(metaclass = CSingletonMeta):
     def save_config(self) -> None:
         """Save configuration to json file, creating parent directories if needed."""
         self.__update_setting__()
-        if not self._is_valid_images_path(self.images_path):
-            raise ValueError("images_path must be null or a non-empty string.")
+        if not os.path.isabs(self.path_to_cfg) or not self.check_config():
+            raise ValueError("Configuration paths must be absolute and settings valid.")
         os.makedirs(os.path.dirname(self.path_to_cfg), exist_ok=True)
         with open(self.path_to_cfg, 'w') as config_file:
             json.dump(self.settings, config_file, indent=4)
@@ -115,7 +116,7 @@ class Config(metaclass = CSingletonMeta):
 
     def _apply_defaults(self) -> None:
         """Reset settings to the built-in defaults."""
-        self.db_path = self.VAL_DEFAULT_DB_PATH
+        self.db_path = os.path.abspath(self.VAL_DEFAULT_DB_PATH)
         self.images_path = self.VAL_DEFAULT_IMAGES_PATH
         self.image_extensions = list(self.VAL_DEFAULT_IMAGE_EXTENSIONS)
         self.settings = {
@@ -130,19 +131,39 @@ class Config(metaclass = CSingletonMeta):
         settings = getattr(self, "settings", None)
         if not isinstance(settings, dict):
             return False
-        if settings.get(self.KEY_DB_PATH) is None:
+        db_path = settings.get(self.KEY_DB_PATH)
+        if not isinstance(db_path, str) or not os.path.isabs(db_path):
             return False
-        if settings.get(self.KEY_IMAGE_EXTENSIONS) is None:
-            return False
-        if self.KEY_IMAGES_PATH in settings and not self._is_valid_images_path(
-            settings[self.KEY_IMAGES_PATH]
+        image_extensions = settings.get(self.KEY_IMAGE_EXTENSIONS)
+        if not isinstance(image_extensions, list) or not all(
+            isinstance(extension, str) for extension in image_extensions
         ):
+            return False
+        images_path = settings.get(self.KEY_IMAGES_PATH)
+        if not self._is_valid_images_path(images_path):
             return False
         return True
 
     @staticmethod
     def _is_valid_images_path(value) -> bool:
-        return value is None or (isinstance(value, str) and bool(value.strip()))
+        return value is None or (
+            isinstance(value, str)
+            and bool(value.strip())
+            and os.path.isabs(value)
+        )
+
+    @classmethod
+    def load_existing(cls, path: str) -> "Config":
+        """Load an existing config with absolute paths, without creating defaults."""
+        if not isinstance(path, str) or not os.path.isabs(path):
+            raise ValueError("Configuration path must be absolute.")
+        if not os.path.isfile(path):
+            raise FileNotFoundError(path)
+
+        config = cls()
+        if not config.load_config(path):
+            raise ValueError("Configuration is invalid.")
+        return config
 
     def __update_setting__(self) -> None:
         """Update a configuration setting and reflect it in the settings dict."""
@@ -159,12 +180,7 @@ class Config(metaclass = CSingletonMeta):
         print (f"   image_extensions: {self.image_extensions}")
 
     def ensure_file(self) -> "Config":
-        """Make sure the config file exists; create it with defaults if missing.
-
-        This is the entry point used by the tool scripts: the config file is
-        created in the default location (``~/.config/photo-tools/config.json``)
-        or at the path given via the ``--config`` argument.
-        """
+        """Create a default config only when this method is explicitly called."""
         if not os.path.exists(self.path_to_cfg):
             self.make_default_config()
             self.save_config()
@@ -195,38 +211,56 @@ def main():
     
     if args.create:
         print(f"Creating default configuration {args.config}...")
-        config = Config(args.config)
+        if os.path.exists(args.config):
+            print("Configuration already exists; refusing to overwrite it.", file=sys.stderr)
+            return 2
+        config = Config()
+        config.path_to_cfg = args.config
         config.make_default_config()
-        if args.db_path:
-            print(f"Setting database path {args.db_path}...")
-            config.db_path = args.db_path
+        config.db_path = args.db_path
         if args.images_path is not None:
             print(f"Setting photo root {args.images_path}...")
             config.images_path = args.images_path
-        config.save_config()
+        try:
+            config.save_config()
+        except (OSError, ValueError) as error:
+            print(f"Failed to create configuration: {error}", file=sys.stderr)
+            return 4
         config.print_config()
-        exit(0)
+        return 0
     
-    if args.config: 
+    if args.config:
         print(f"Loading configuration from {args.config}...")
-        config = Config(args.config)
-        config.ensure_file()
+        try:
+            config = Config.load_existing(args.config)
+        except (FileNotFoundError, ValueError) as error:
+            print(f"Failed to load configuration: {error}", file=sys.stderr)
+            return 2
         config.print_config()
-        exit(0)
-    
-    print("No action specified. Use --config and/or --make_default with --db-path.")
+        return 0
+    return 2
             
 def parse_args():
     '''Parse command line arguments for configuration script.'''
     parser = argparse.ArgumentParser(description="Photo Tools Configuration")
-    parser.add_argument('--config', default=Config.default_config_path(), type=str, help='Path to configuration file (default: %(default)s)')
+    parser.add_argument('--config', required=True, type=_absolute_path, help='Absolute path to configuration file')
     parser.add_argument('--create', action='store_true', help='Create default configuration file')
-    parser.add_argument("--db-path", help="Path to the database file.")
-    parser.add_argument("--images-path", help="Path to the photo root (default: legacy mode).")
+    parser.add_argument("--db-path", type=_absolute_path, help="Absolute path to the database file.")
+    parser.add_argument("--images-path", type=_absolute_path, help="Absolute path to the photo root.")
 
     argcomplete.autocomplete(parser)
+    args = parser.parse_args()
+    if args.create and not args.db_path:
+        parser.error("--db-path is required with --create.")
+    if not args.create and (args.db_path is not None or args.images_path is not None):
+        parser.error("--db-path and --images-path are only valid with --create.")
+    return args
 
-    return parser.parse_args()
+
+def _absolute_path(value):
+    if not os.path.isabs(value):
+        raise argparse.ArgumentTypeError("Path must be absolute.")
+    return value
     
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

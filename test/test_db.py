@@ -223,6 +223,22 @@ def test_delete_file_entry_removes_row(fresh_db, tmp_path):
     assert fresh_db.find_photo_by_md5(md5) == []
 
 
+def test_delete_file_entry_reports_filesystem_failure(fresh_db, tmp_path, monkeypatch):
+    photo = tmp_path / "one.jpg"
+    make_jpeg(photo, "2023:05:17 10:30:45", "red")
+    fresh_db.insert_image(str(photo))
+    md5 = _md5_from_db(fresh_db)
+    with sqlite3.connect(fresh_db.file_name) as conn:
+        stored = conn.execute("SELECT path FROM images LIMIT 1").fetchone()[0]
+
+    def fail_remove(_path):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr("lib.cpigdb.os.remove", fail_remove)
+    assert fresh_db.delete_file_entry(md5, stored) is False
+    assert fresh_db.get_error() == fresh_db.ERROR_IMAGE_PATH
+
+
 def test_find_photo_by_md5(fresh_db, tmp_path):
     photo = tmp_path / "one.jpg"
     make_jpeg(photo, "2023:05:17 10:30:45", "red")

@@ -445,7 +445,8 @@ class CPigDb:
                 if file_path is not None and file_path.is_file():
                     os.remove(file_path)
             except OSError:
-                pass
+                self.__set_error__(self.ERROR_IMAGE_PATH)
+                return False
             return True
         except sqlite3.DatabaseError:
             self.__set_error__(self.ERROR_DATABASE_INTEGRITY)

@@ -6,6 +6,8 @@
 
 **Scope:** Extend `Config` to describe a separately configurable photo root while preserving existing configs and CLI behavior. This task does not change where `CPigDb` stores photos; that behavior belongs to P1-T02.
 
+**Historical note:** P1-T05 later superseded this task's relative-config-path semantics. Current CLI configs require absolute `db_path` values and absolute `images_path` values when non-null; a missing or null `images_path` remains legacy mode. See the [P1-T05 plan](./p1-t05-plan.md).
+
 ## Configuration contract
 
 Add the JSON setting `images_path`:
