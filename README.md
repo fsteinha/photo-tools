@@ -63,9 +63,33 @@ The config path, `db_path`, non-null `images_path`, and import source paths
 behavior does not depend on the caller's working directory. Config loading
 does not create the database or photo directories.
 
-### Create and inspect a config
+### Initialize the CLI paths
 
-Create a config explicitly with absolute paths:
+For a new local CLI setup, use `init_cli.py` with explicit absolute paths:
+
+```bash
+python3 src/scripts/init_cli.py \
+  --config /absolute/path/config.json \
+  --db-path /absolute/path/database.db \
+  --images-path /absolute/path/photos
+```
+
+The command creates missing config-parent, database-parent, and photo-root
+directories and writes the config. It does not create or modify the SQLite
+database. Run database creation explicitly when needed:
+
+```bash
+python3 src/scripts/create_db.py --config /absolute/path/config.json
+```
+
+Repeating setup with the same config and paths succeeds without rewriting the
+config. If a required directory has since been removed, setup recreates it. An
+existing config with different paths is preserved and reported as a conflict.
+
+### Create and inspect a config directly
+
+The lower-level config utility can create or inspect a config without preparing
+the database/photo directories:
 
 ```bash
 python3 src/lib/config.py --create \
@@ -83,8 +107,8 @@ existing config without modifying it:
 python3 src/lib/config.py --config /absolute/path/config.json
 ```
 
-This is the local CLI config utility, not a complete data-directory or
-Docker/web setup command.
+The config utility and CLI initializer are local CLI tools; neither performs
+Docker/web deployment setup.
 
 ### Migrate a config with relative paths
 

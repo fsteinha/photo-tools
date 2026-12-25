@@ -104,6 +104,22 @@ def test_save_and_reload_roundtrip(tmp_path):
     assert cfg2.get_images_path() == str(tmp_path / "photos")
 
 
+def test_save_config_can_refuse_to_overwrite(tmp_path):
+    config_path = tmp_path / "cfg.json"
+    config_path.write_text('{"existing": true}')
+    original_content = config_path.read_text()
+
+    cfg = Config(str(config_path))
+    cfg.make_default_config()
+    cfg.db_path = str(tmp_path / "database.db")
+    cfg.images_path = str(tmp_path / "photos")
+
+    with pytest.raises(FileExistsError):
+        cfg.save_config(overwrite=False)
+
+    assert config_path.read_text() == original_content
+
+
 @pytest.mark.parametrize("images_path", ["/mnt/photos", "/tmp/photos"])
 def test_images_path_is_preserved_on_load(tmp_path, images_path):
     config_file = tmp_path / "cfg.json"

@@ -67,16 +67,16 @@ class Config(metaclass = CSingletonMeta):
         }
         self.load_successful = None
 
-    def save_config(self) -> None:
-        """Save configuration to json file, creating parent directories if needed."""
+    def save_config(self, overwrite: bool = True) -> None:
+        """Save the config, optionally refusing to replace an existing file."""
         self.__update_setting__()
         if not os.path.isabs(self.path_to_cfg) or not self.check_config():
             raise ValueError("Configuration paths must be absolute and settings valid.")
         os.makedirs(os.path.dirname(self.path_to_cfg), exist_ok=True)
-        with open(self.path_to_cfg, 'w') as config_file:
+        mode = 'w' if overwrite else 'x'
+        with open(self.path_to_cfg, mode) as config_file:
             json.dump(self.settings, config_file, indent=4)
         print(f"Configuration saved to {self.path_to_cfg}.")
-        config_file.close()
 
     def load_config(self, path2config: Optional[str] = None) -> bool:
         """Load configuration from json file.

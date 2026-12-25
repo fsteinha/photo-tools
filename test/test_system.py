@@ -2,7 +2,7 @@
 
 These tests drive the real CLI scripts in subprocesses against a throwaway
 workspace in ``tmp_path``, exercising the full pipeline as a user would:
-create a database, add images (with EXIF-based sorting into
+initialize CLI config, create a database, add images (with EXIF-based sorting into
 ``YYYY/YYYY-MM/``), detect and remove duplicates, and validate database
 consistency. Unlike the unit tests in this folder, every test runs the
 scripts as programs, not as in-process library calls.
@@ -120,20 +120,35 @@ def test_create_db_and_add_sorts_by_exif(system_workspace, include_images_path):
 
 
 def test_new_database_and_photo_root_cli_flow(system_workspace):
-    config_path = system_workspace / ".separate-root-config.json"
+    config_path = system_workspace / "config" / ".separate-root-config.json"
+    db_path = system_workspace / "cpig_database.db"
     photo_root = system_workspace / "external-photos"
-    config_path.write_text(json.dumps({
-        "db_path": str(system_workspace / "cpig_database.db"),
-        "images_path": str(photo_root),
-        "image_extensions": [".jpg", ".jpeg", ".png", ".bmp", ".gif"],
-    }))
-    assert not (system_workspace / "cpig_database.db").exists()
-    assert not photo_root.exists()
+    unrelated_cwd = system_workspace / "unrelated-cwd"
+    unrelated_cwd.mkdir()
+
+    result = run_script(
+        "init_cli.py",
+        "--config",
+        str(config_path),
+        "--db-path",
+        str(db_path),
+        "--images-path",
+        str(photo_root),
+        cwd=unrelated_cwd,
+    )
+    assert result.returncode == 0, result.stderr
+    assert config_path.is_file()
+    assert config_path.parent.is_dir()
+    assert photo_root.is_dir()
+    assert not db_path.exists()
+    settings = json.loads(config_path.read_text())
+    assert settings["db_path"] == str(db_path)
+    assert settings["images_path"] == str(photo_root)
 
     result = run_script("create_db.py", "--config", str(config_path), cwd=system_workspace)
     assert result.returncode == 0, result.stderr
-    assert (system_workspace / "cpig_database.db").is_file()
-    assert not photo_root.exists()
+    assert db_path.is_file()
+    assert not any(photo_root.iterdir())
 
     result = run_script(
         "add_image.py",
