@@ -32,6 +32,10 @@ class ProfileNotFoundError(ProfileRegistryError):
     """The requested profile ID is not registered."""
 
 
+class ProfileConflictError(ProfileRegistryError):
+    """The requested profile ID is already registered."""
+
+
 class ProfileAccessDeniedError(ProfileRegistryError):
     """The requested UID is not explicitly allowed to use the profile."""
 
@@ -344,6 +348,28 @@ class ProfileRegistry:
         photo_root_relative_path,
     ):
         """Register a profile; the caller must enforce administrator authorization."""
+        record = self.create_profile_record(
+            display_name=display_name,
+            owner_uid=owner_uid,
+            allowed_uids=allowed_uids,
+            catalog_mount_id=catalog_mount_id,
+            database_relative_path=database_relative_path,
+            photo_mount_id=photo_mount_id,
+            photo_root_relative_path=photo_root_relative_path,
+        )
+        return self.publish_profile(record)
+
+    def create_profile_record(
+        self,
+        display_name,
+        owner_uid,
+        allowed_uids,
+        catalog_mount_id,
+        database_relative_path,
+        photo_mount_id,
+        photo_root_relative_path,
+    ):
+        """Build a validated profile record with a server-generated ID."""
         profile_id = str(uuid.uuid4())
         record_data = {
             "display_name": display_name,
@@ -355,16 +381,28 @@ class ProfileRegistry:
             "photo_root_relative_path": photo_root_relative_path,
             "config_path": str(self.config_directory / f"{profile_id}.json"),
         }
-        record = self._record_from_data(profile_id, record_data)
+        return self._record_from_data(profile_id, record_data)
 
+    def publish_profile(self, record):
+        """Atomically publish a validated record after its artifacts are ready."""
+        if not isinstance(record, ProfileRecord):
+            raise RegistryValidationError("A validated profile record is required.")
+        validated_record = self._record_from_data(
+            record.profile_id,
+            record.to_dict(),
+        )
+        if validated_record != record:
+            raise RegistryValidationError("The profile record is not canonical.")
         with self._write_lock():
             try:
                 profiles = self._read_snapshot()
             except RegistryNotFoundError:
                 profiles = {}
-            profiles[profile_id] = record
+            if record.profile_id in profiles:
+                raise ProfileConflictError("The profile ID is already registered.")
+            profiles[record.profile_id] = validated_record
             self._write_snapshot(profiles)
-        return record
+        return validated_record
 
     def set_allowed_uids(self, profile_id, allowed_uids):
         """Replace a profile allowlist; the caller must authorize this mutation."""

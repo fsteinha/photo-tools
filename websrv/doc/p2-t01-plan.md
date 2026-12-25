@@ -53,7 +53,7 @@ The mount inventory remains operator-controlled and separate from browser input.
 - Distinguish a missing registry file from an existing empty registry. Loading a missing file reports a specific first-run condition and creates nothing; callers can route that state to the P2-T05 setup behavior.
 - Provide user-facing lookup and list operations that filter by the explicit `allowed_uids` list. A separate management-only listing returns all profile metadata; callers must restrict it to administrators. Profile-management authorization remains the responsibility of the service/tool layer, and administrator status does not grant access to profile contents.
 - Persist only beneath the configured persistent registry directory. Require that directory to exist and be available; a missing/unwritable volume is an operational error, not a reason to use container-local fallback storage.
-- Serialize registry updates and write a complete versioned snapshot atomically so a failed write cannot leave truncated JSON. P2-T03 remains responsible for atomicity across a complete profile-creation workflow involving configs, database operations, and registry registration.
+- Serialize registry updates and write a complete versioned snapshot atomically so a failed write cannot leave truncated JSON. The transaction coordinator that combines config, database, and registry changes is implemented in [P2-T03](./p2-t03-plan.md).
 - Keep registry operations independent of Flask and database mutation code.
 
 ## Implementation steps
@@ -87,7 +87,7 @@ Verified:
 ## Out of scope
 
 - Creating/registering profiles through setup flows or invoking database/config scripts (P2-T02 through P2-T04).
-- Atomic rollback of the complete profile creation workflow (P2-T03).
+- End-to-end provisioning orchestration and rollback; see the completed [P2-T03 implementation](./p2-t03-plan.md).
 - Discovering or authorizing host paths, resolving mount IDs, filesystem permission checks, or symlink containment (P2-T02).
 - Flask routes, profile selection UI, authentication, and per-request web integration.
 - Docker volume creation or deployment configuration.

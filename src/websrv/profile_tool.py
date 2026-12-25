@@ -1,5 +1,6 @@
 """Profile configuration and mount-bound database operations."""
 
+import fcntl
 import json
 import math
 import os
@@ -9,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,7 +21,7 @@ from lib.version import CURRENT_VERSION, KEY_DB_VERSION, TABLE_METADATA
 
 from .profile_registry import (
     ProfileRegistry,
-    ProfileRegistryError,
+    ProfileConflictError,
     RegistryNotFoundError,
     RegistryStorageError,
     RegistryValidationError,
@@ -574,6 +576,10 @@ class ProfileTool:
 
     def create_config(self, profile_id):
         profile = self._get_profile(profile_id)
+        self._create_config_for_profile(profile)
+        return {"profile_id": profile.profile_id, "created": True}
+
+    def _create_config_for_profile(self, profile):
         database_path = self._database_path(profile, require_exists=False)
         photo_path = self._photo_path(profile, require_exists=False)
         config_path = self._config_path(profile, require_exists=False)
@@ -624,8 +630,7 @@ class ProfileTool:
                 2,
             )
 
-        self._write_config(config_path, settings)
-        return {"profile_id": profile.profile_id, "created": True}
+        return self._write_config(config_path, settings)
 
     def _write_config(self, config_path, settings):
         temporary_path = None
@@ -655,6 +660,7 @@ class ProfileTool:
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
+            return config_path.lstat()
         except FileExistsError as error:
             raise CliToolError(
                 "CONFIG_EXISTS",
@@ -708,23 +714,69 @@ class ProfileTool:
         photo_mount_id,
         photo_root_relative_path,
     ):
-        self.inspect_existing(catalog_mount_id, database_relative_path)
-        photo_path = self._resolve_mount_path(
-            photo_mount_id,
-            photo_root_relative_path,
-            "photos",
-            allow_mount_root=True,
-            require_exists=True,
-            expected_type="directory",
+        return self.register_existing_profile(
+            display_name=display_name,
+            owner_uid=owner_uid,
+            allowed_uids=allowed_uids,
+            catalog_mount_id=catalog_mount_id,
+            database_relative_path=database_relative_path,
+            photo_mount_id=photo_mount_id,
+            photo_root_relative_path=photo_root_relative_path,
         )
-        if not os.access(photo_path, os.R_OK | os.W_OK | os.X_OK):
-            raise CliToolError(
-                "PHOTO_ROOT_UNAVAILABLE",
-                "The configured photo root is not accessible.",
-                4,
-            )
+
+    @contextmanager
+    def _provisioning_lock(self):
         try:
-            profile = self.registry.register_profile(
+            root_stat = self.profile_root.lstat()
+            if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
+                raise OSError("Profile root is not a regular directory.")
+            descriptor = os.open(
+                str(self.profile_root / ".provisioning.lock"),
+                os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+        except OSError as error:
+            raise CliToolError(
+                "PROFILE_STORAGE_UNAVAILABLE",
+                "The profile transaction lock could not be opened.",
+                4,
+            ) from error
+        acquired = False
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+            except OSError as error:
+                raise CliToolError(
+                    "PROFILE_STORAGE_UNAVAILABLE",
+                    "The profile transaction lock could not be acquired.",
+                    4,
+                ) from error
+            acquired = True
+            yield
+        finally:
+            try:
+                if acquired:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+            finally:
+                os.close(descriptor)
+
+    def _reload_mount_inventory(self):
+        self.mounts = MountInventory.load(
+            self.profile_root / MOUNT_INVENTORY_FILENAME
+        )
+
+    def _create_profile_record(
+        self,
+        display_name,
+        owner_uid,
+        allowed_uids,
+        catalog_mount_id,
+        database_relative_path,
+        photo_mount_id,
+        photo_root_relative_path,
+    ):
+        try:
+            return self.registry.create_profile_record(
                 display_name=display_name,
                 owner_uid=owner_uid,
                 allowed_uids=allowed_uids,
@@ -733,31 +785,241 @@ class ProfileTool:
                 photo_mount_id=photo_mount_id,
                 photo_root_relative_path=photo_root_relative_path,
             )
-        except RegistryStorageError as error:
-            raise CliToolError(
-                "PROFILE_STORAGE_UNAVAILABLE",
-                "The profile could not be registered.",
-                4,
-            ) from error
         except RegistryValidationError as error:
             raise CliToolError(
                 "PROFILE_INVALID",
                 "The requested profile details are invalid.",
                 2,
             ) from error
+
+    def _validate_provisioning_paths(self, profile, *, database_exists):
+        database_path = self._database_path(
+            profile,
+            require_exists=database_exists,
+        )
+        photo_path = self._photo_path(profile, require_exists=True)
+        if not os.access(photo_path, os.R_OK | os.W_OK | os.X_OK):
+            raise CliToolError(
+                "PHOTO_ROOT_UNAVAILABLE",
+                "The configured photo root is not accessible.",
+                4,
+            )
+        config_path = self._config_path(profile, require_exists=False)
+        if os.path.lexists(config_path):
+            raise CliToolError(
+                "CONFIG_EXISTS",
+                "A profile config already exists; refusing to overwrite it.",
+                3,
+            )
+        return database_path, config_path
+
+    def _reject_existing_database_entry(self, profile):
+        mount = self.mounts.get(profile.catalog_mount_id, "catalog")
+        candidate = mount.root.joinpath(*profile.database_relative_path.split("/"))
+        if os.path.lexists(candidate):
+            raise CliToolError(
+                "DATABASE_EXISTS",
+                "The database target already exists; refusing to modify it.",
+                3,
+            )
+        if any(os.path.lexists(path) for path in self._database_sidecars(candidate)):
+            raise CliToolError(
+                "DATABASE_EXISTS",
+                "Database sidecar files already exist; refusing to modify them.",
+                3,
+            )
+
+    @staticmethod
+    def _database_sidecars(database_path):
+        return tuple(
+            database_path.with_name(database_path.name + suffix)
+            for suffix in ("-journal", "-wal", "-shm")
+        )
+
+    def _publish_provisioned_profile(self, profile):
         try:
-            self.create_config(profile.profile_id)
-        except CliToolError:
+            self.registry.publish_profile(profile)
+        except ProfileConflictError as error:
+            raise CliToolError(
+                "PROFILE_EXISTS",
+                "The profile ID is already registered.",
+                3,
+            ) from error
+        except RegistryStorageError as error:
+            raise CliToolError(
+                "PROFILE_STORAGE_UNAVAILABLE",
+                "The profile could not be published.",
+                4,
+            ) from error
+        except RegistryValidationError as error:
+            raise CliToolError(
+                "PROFILE_INVALID",
+                "The profile record could not be validated.",
+                2,
+            ) from error
+
+    def _remove_created_config(self, config_path, original_stat):
+        try:
+            current_stat = config_path.lstat()
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            raise CliToolError(
+                "CONFIG_CLEANUP_FAILED",
+                "The failed profile config could not be inspected for cleanup.",
+                4,
+            ) from error
+        if (current_stat.st_dev, current_stat.st_ino) != (
+            original_stat.st_dev,
+            original_stat.st_ino,
+        ):
+            return
+        try:
+            config_path.unlink()
+        except OSError as error:
+            raise CliToolError(
+                "CONFIG_CLEANUP_FAILED",
+                "The failed profile config could not be removed.",
+                4,
+            ) from error
+
+    def _rollback_provisioning(
+        self,
+        config_path,
+        config_stat,
+        database_path,
+        database_stat,
+    ):
+        failures = []
+        if config_stat is not None:
             try:
-                self.registry.unregister_profile(profile.profile_id)
-            except ProfileRegistryError as rollback_error:
-                raise CliToolError(
-                    "PROFILE_ROLLBACK_FAILED",
-                    "Profile registration failed and its registry entry could not be removed.",
-                    4,
-                ) from rollback_error
-            raise
+                self._remove_created_config(config_path, config_stat)
+            except CliToolError as error:
+                failures.append(error)
+        if database_stat is not None:
+            try:
+                self._remove_created_database(database_path, database_stat)
+            except CliToolError as error:
+                failures.append(error)
+        return failures
+
+    def _finish_failed_provisioning(
+        self,
+        original_error,
+        config_path,
+        config_stat,
+        database_path,
+        database_stat,
+    ):
+        rollback_failures = self._rollback_provisioning(
+            config_path,
+            config_stat,
+            database_path,
+            database_stat,
+        )
+        if original_error.code in {
+            "CONFIG_CLEANUP_FAILED",
+            "CONFIG_TEMP_CLEANUP_FAILED",
+        }:
+            rollback_failures.append(original_error)
+        if rollback_failures:
+            raise CliToolError(
+                "PROFILE_ROLLBACK_FAILED",
+                "Profile setup failed and one or more created files could not be removed.",
+                4,
+            ) from rollback_failures[0]
+        raise original_error
+
+    def register_existing_profile(
+        self,
+        display_name,
+        owner_uid,
+        allowed_uids,
+        catalog_mount_id,
+        database_relative_path,
+        photo_mount_id,
+        photo_root_relative_path,
+    ):
+        profile = self._create_profile_record(
+            display_name,
+            owner_uid,
+            allowed_uids,
+            catalog_mount_id,
+            database_relative_path,
+            photo_mount_id,
+            photo_root_relative_path,
+        )
+        self._validate_provisioning_paths(profile, database_exists=True)
+        self.inspect_existing(catalog_mount_id, database_relative_path)
+
+        config_path = Path(profile.config_path)
+        config_stat = None
+        with self._provisioning_lock():
+            try:
+                self._reload_mount_inventory()
+                self._validate_provisioning_paths(profile, database_exists=True)
+                self.inspect_existing(catalog_mount_id, database_relative_path)
+                config_stat = self._create_config_for_profile(profile)
+                self.inspect_existing(catalog_mount_id, database_relative_path)
+                self._publish_provisioned_profile(profile)
+            except CliToolError as error:
+                self._finish_failed_provisioning(
+                    error,
+                    config_path,
+                    config_stat,
+                    None,
+                    None,
+                )
         return {"profile_id": profile.profile_id, "registered": True}
+
+    def provision_new_profile(
+        self,
+        display_name,
+        owner_uid,
+        allowed_uids,
+        catalog_mount_id,
+        database_relative_path,
+        photo_mount_id,
+        photo_root_relative_path,
+    ):
+        profile = self._create_profile_record(
+            display_name,
+            owner_uid,
+            allowed_uids,
+            catalog_mount_id,
+            database_relative_path,
+            photo_mount_id,
+            photo_root_relative_path,
+        )
+        database_path, config_path = self._validate_provisioning_paths(
+            profile,
+            database_exists=False,
+        )
+        self._reject_existing_database_entry(profile)
+
+        config_stat = None
+        database_stat = None
+        with self._provisioning_lock():
+            try:
+                self._reload_mount_inventory()
+                database_path, config_path = self._validate_provisioning_paths(
+                    profile,
+                    database_exists=False,
+                )
+                self._reject_existing_database_entry(profile)
+                database_stat = self._reserve_database_target(database_path)
+                config_stat = self._create_config_for_profile(profile)
+                self._run_database_tool(profile, database_path)
+                self._publish_provisioned_profile(profile)
+            except CliToolError as error:
+                self._finish_failed_provisioning(
+                    error,
+                    config_path,
+                    config_stat,
+                    database_path,
+                    database_stat,
+                )
+        return {"profile_id": profile.profile_id, "created": True}
 
     def create_database(self, profile_id):
         profile = self._get_profile(profile_id)
@@ -766,13 +1028,17 @@ class ProfileTool:
             require_database=False,
             require_photo_root=False,
         )
-        if os.path.lexists(database_path):
-            raise CliToolError(
-                "DATABASE_EXISTS",
-                "The database target already exists; refusing to modify it.",
-                3,
-            )
+        self._reject_existing_database_entry(profile)
+        database_stat = self._reserve_database_target(database_path)
+        try:
+            self._run_database_tool(profile, database_path)
+        except CliToolError:
+            self._remove_created_database(database_path, database_stat)
+            raise
+        return {"profile_id": profile.profile_id, "created": True}
 
+    @staticmethod
+    def _reserve_database_target(database_path):
         descriptor = None
         target_stat = None
         try:
@@ -803,6 +1069,9 @@ class ProfileTool:
                 4,
             ) from error
 
+        return target_stat
+
+    def _run_database_tool(self, profile, database_path):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "create_db.py"
         command = [
             sys.executable,
@@ -821,14 +1090,12 @@ class ProfileTool:
                 timeout=self.tool_timeout,
             )
         except subprocess.TimeoutExpired as error:
-            self._remove_created_database(database_path, target_stat)
             raise CliToolError(
                 "TOOL_TIMEOUT",
                 "The database creation tool timed out.",
                 4,
             ) from error
         except OSError as error:
-            self._remove_created_database(database_path, target_stat)
             raise CliToolError(
                 "DATABASE_CREATE_FAILED",
                 "The database creation tool could not be started.",
@@ -838,7 +1105,6 @@ class ProfileTool:
         try:
             payload = json.loads(result.stdout)
         except (json.JSONDecodeError, TypeError) as error:
-            self._remove_created_database(database_path, target_stat)
             raise CliToolError(
                 "CHILD_TOOL_INVALID_OUTPUT",
                 "The database creation tool returned an invalid response.",
@@ -852,7 +1118,6 @@ class ProfileTool:
             or not isinstance(payload.get("data"), dict)
             or payload["data"].get("created") is not True
         ):
-            self._remove_created_database(database_path, target_stat)
             exit_code = result.returncode if result.returncode in (2, 3, 4) else 4
             error_code = "DATABASE_CREATE_FAILED"
             if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
@@ -866,15 +1131,10 @@ class ProfileTool:
                 "The database creation tool failed.",
                 exit_code,
             )
-        try:
-            self.inspect_existing(
-                profile.catalog_mount_id,
-                profile.database_relative_path,
-            )
-        except CliToolError:
-            self._remove_created_database(database_path, target_stat)
-            raise
-        return {"profile_id": profile.profile_id, "created": True}
+        self.inspect_existing(
+            profile.catalog_mount_id,
+            profile.database_relative_path,
+        )
 
     @staticmethod
     def _remove_created_database(database_path, original_stat):
@@ -893,6 +1153,38 @@ class ProfileTool:
             original_stat.st_ino,
         ):
             return
+        for sidecar_path in ProfileTool._database_sidecars(database_path):
+            try:
+                sidecar_stat = sidecar_path.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise CliToolError(
+                    "DATABASE_CLEANUP_FAILED",
+                    "A failed database sidecar could not be inspected for cleanup.",
+                    4,
+                ) from error
+            if not stat.S_ISREG(sidecar_stat.st_mode):
+                raise CliToolError(
+                    "DATABASE_CLEANUP_FAILED",
+                    "A failed database sidecar is not a regular file.",
+                    4,
+                )
+            try:
+                current_sidecar_stat = sidecar_path.lstat()
+                if (current_sidecar_stat.st_dev, current_sidecar_stat.st_ino) == (
+                    sidecar_stat.st_dev,
+                    sidecar_stat.st_ino,
+                ):
+                    sidecar_path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise CliToolError(
+                    "DATABASE_CLEANUP_FAILED",
+                    "A failed database sidecar could not be removed.",
+                    4,
+                ) from error
         try:
             database_path.unlink()
         except OSError as error:

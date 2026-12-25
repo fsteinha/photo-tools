@@ -12,7 +12,7 @@ Added a standalone, machine-readable profile/configuration tool in `src/scripts/
 
 Keep the tool independent of Flask and browser requests. Inputs that identify storage must be mount IDs and normalized paths relative to those mounts; never accept host paths or browser-supplied config paths. Reuse the P2-T01 registry and the existing config/database CLI contracts rather than duplicating their schemas or database mutation logic.
 
-P2-T02 supplies the individual operations. The all-or-nothing workflow that coordinates database, config, and registry changes is P2-T03; the user-facing new/existing database setup paths are P2-T04. Do not expose a multi-step operation as a successful profile setup until P2-T03 provides its failure handling.
+P2-T02 supplies the individual operations. P2-T03 adds the all-or-nothing workflow coordinating database, config, and registry changes; the user-facing setup paths are P2-T04.
 
 ## Operator mount inventory
 
@@ -46,13 +46,14 @@ The tool is installed as `photo-profile-tool` and also runs as `python src/scrip
 |---|---|---|
 | `inspect-existing` | Catalog mount ID and database-relative path | Resolve only within the catalog mount, require an existing regular database file, and inspect it strictly read-only. Report whether it is a supported, usable catalog and any explicit schema issue. Do not repair, create, migrate, or register it. |
 | `validate-config` | Registered profile ID | Resolve the record through P2-T01, load its server-generated config path without defaults, validate the config schema, and ensure its database and photo roots resolve to the record's approved mount IDs and relative paths. |
-| `register-existing` | Display name, owner/allowed UIDs, catalog and photo mount IDs, and relative paths | Run the read-only inspection first; only a valid compatible database may proceed to config creation and registration. Existing-database registration must not modify the database. |
+| `register-existing` | Display name, owner/allowed UIDs, catalog and photo mount IDs, and relative paths | Use the P2-T03 transaction: inspect read-only, prepare config, and publish only after validation. Existing-database registration must not modify the database. |
+| `provision-new` | Display name, owner/allowed UIDs, catalog and photo mount IDs, and relative paths | Use the P2-T03 transaction to reserve a nonexistent database target, prepare config, invoke the existing database tool with a timeout, validate the resulting schema, and publish last. |
 | `create-config` | Registered profile ID | Generate the config at the config path assigned by the registry. Derive absolute in-container database/photo paths from the approved mounts; never accept a config output path or arbitrary absolute storage path from the caller. Do not overwrite an existing config. |
 | `create-database` | Registered profile ID | Explicitly create a database only when its resolved target does not already exist. Use the existing database CLI in JSON mode or its shared script-level interface; do not duplicate database schema or mutation logic. Never treat this operation as implicit repair of an existing file. |
 
 The tool's administrative operations are internal interfaces. Authorization of the user-facing administrator action remains with the authenticated service/orchestrator; ordinary users must not gain profile-management rights by invoking a web-facing route. Every actual profile-content use continues to require the P2-T01 UID allowlist check.
 
-`register-existing` removes its newly written registry entry if config creation fails. P2-T03 remains responsible for full multi-step atomicity across interruptions and for coordinating profile, config, and database creation into one rollback-safe workflow.
+`register-existing` and `provision-new` publish the registry entry only after all required artifacts are ready. Provisioning uses an exclusive transaction lock and removes only attempt-owned config/database files on failure. Rollback failures are reported explicitly; hard interruption may leave unreferenced artifacts but never a usable partial profile. See the [P2-T03 implementation](./p2-t03-plan.md).
 
 ## Path and database safety
 
@@ -65,7 +66,7 @@ The tool's administrative operations are internal interfaces. Authorization of t
 - Generated config JSON must use absolute resolved in-container paths, conform to `Config` validation, and be written only under the persistent profile config directory with restrictive permissions and no-overwrite behavior. Do not call `Config.ensure_file()` or use built-in default paths.
 - Do not include host paths, profile config paths, SQL diagnostics, or unnecessary absolute paths in JSON response messages.
 
-P2-T03 will harden the combined config/database/registry workflow, including rollback and visibility ordering. P2-T02 operations fail explicitly, refuse to overwrite existing configs/databases, and clean up the exclusively-created database file when the child create tool fails.
+The P2-T03 coordinator hardens the combined config/database/registry workflow, including rollback and visibility ordering. Standalone P2-T02 operations continue to fail explicitly and refuse to overwrite existing configs/databases.
 
 ## Error and output contract
 
@@ -99,7 +100,7 @@ Do not report success-shaped fallback data on errors. Keep stable error codes in
 - Config creation uses only generated paths under the persistent profile volume, validates the resulting config, and refuses to overwrite existing files or invoke default-config creation.
 - Errors have stable codes, correct exit classes, and no success-shaped fallback or unnecessary host-path leakage.
 - Focused tests verify mount validation/containment, symlink escape rejection, read-only inspection, unsupported schemas, explicit creation, config collision, and JSON/error behavior using temporary workspaces only.
-- The implementation leaves workflow rollback, setup UI/flows, and missing-config routing to P2-T03 through P2-T05.
+- Setup UI/flows and missing-config routing remain assigned to P2-T04 and P2-T05.
 
 ## Verification
 
@@ -113,7 +114,7 @@ Verified:
 
 ## Out of scope
 
-- Atomic rollback or all-or-nothing visibility across database, config, and registry writes if interrupted (P2-T03).
+- P2-T03 supplies atomic visibility and ordinary-failure rollback across provisioning steps.
 - User-facing setup paths for new and existing databases (P2-T04).
 - Missing-config routing before default config creation (P2-T05).
 - Authentication, administrator authorization, Flask routes, browser forms, and per-request profile access integration.

@@ -110,6 +110,25 @@ def parse_args(argv=None):
     register_parser.add_argument("--photo-mount-id", required=True)
     register_parser.add_argument("--photo-root-relative-path", default="")
 
+    provision_parser = commands.add_parser(
+        "provision-new",
+        help="Create a new database and atomically publish its profile.",
+    )
+    _add_common_arguments(provision_parser)
+    provision_parser.add_argument("--display-name", required=True)
+    provision_parser.add_argument("--owner-uid", required=True, type=int)
+    provision_parser.add_argument(
+        "--allowed-uid",
+        action="append",
+        type=int,
+        default=[],
+        help="UID allowed to use the profile; repeat for additional UIDs.",
+    )
+    provision_parser.add_argument("--catalog-mount-id", required=True)
+    provision_parser.add_argument("--database-relative-path", required=True)
+    provision_parser.add_argument("--photo-mount-id", required=True)
+    provision_parser.add_argument("--photo-root-relative-path", default="")
+
     config_parser = commands.add_parser(
         "create-config",
         help="Create a config for a registered profile.",
@@ -138,7 +157,17 @@ def _run(args):
     if args.command == "validate-config":
         return tool.validate_config(args.profile_id)
     if args.command == "register-existing":
-        return tool.register_existing(
+        return tool.register_existing_profile(
+            display_name=args.display_name,
+            owner_uid=args.owner_uid,
+            allowed_uids=args.allowed_uid,
+            catalog_mount_id=args.catalog_mount_id,
+            database_relative_path=args.database_relative_path,
+            photo_mount_id=args.photo_mount_id,
+            photo_root_relative_path=args.photo_root_relative_path,
+        )
+    if args.command == "provision-new":
+        return tool.provision_new_profile(
             display_name=args.display_name,
             owner_uid=args.owner_uid,
             allowed_uids=args.allowed_uid,
