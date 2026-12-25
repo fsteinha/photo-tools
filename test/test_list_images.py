@@ -509,3 +509,294 @@ def test_strategy_and_selector_must_be_supplied_together(
 
     assert result.returncode == 2
     assert payload["error"]["code"] == "INVALID_ARGUMENTS"
+
+
+def make_boundary_workspace(tmp_path):
+    database_path = tmp_path / "boundary.db"
+    create_database(
+        database_path,
+        [
+            (1, "private/jan10.jpg", "2024-01-10", "family"),
+            (2, "private/jan11.jpg", "2024-01-11", "trip"),
+            (3, "private/feb01.jpg", "2024-02-01", "family"),
+            (4, "private/feb29a.jpg", "2024-02-29", "trip"),
+            (5, "private/feb29b.jpg", "2024-02-29", "family"),
+            (6, "private/dec31.jpg", "2023-12-31", "family"),
+            (7, "private/empty-date.jpg", "", None),
+            (8, "private/space-date.jpg", "   ", None),
+            (9, "private/impossible-date.jpg", "2023-02-29", None),
+            (10, "private/month13.jpg", "2024-13-01", None),
+            (11, "private/noncanonical.jpg", "2024-1-01", None),
+            (12, "private/null-date.jpg", None, None),
+        ],
+    )
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "INSERT INTO images (id, path, creation_date, tags) "
+            "VALUES (?, ?, ?, ?)",
+            (13, "private/blob-date.jpg", sqlite3.Binary(b"2024-01-05"), None),
+        )
+    config_path = write_config(tmp_path, database_path)
+    return tmp_path, config_path, database_path
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected_ids"),
+    [
+        ("date:year:2024", [1, 2, 3, 4, 5]),
+        ("date:year:2023", [6]),
+        ("date:month:2024-01", [1, 2]),
+        ("date:month:2024-02", [3, 4, 5]),
+        ("date:month:2023-12", [6]),
+        ("date:day:2024-02-29", [4, 5]),
+        ("date:day:2024-01-10", [1]),
+        ("date:day:2023-12-31", [6]),
+        ("date:undated", [7, 8, 9, 10, 11, 12, 13]),
+    ],
+)
+def test_year_month_day_descendant_selectors_return_exact_ids(
+    tmp_path,
+    selector,
+    expected_ids,
+):
+    workspace, config_path, _ = make_boundary_workspace(tmp_path)
+
+    result, payload = run_json(
+        "--config",
+        str(config_path),
+        "--strategy",
+        "date",
+        "--selector",
+        selector,
+        cwd=workspace,
+    )
+
+    assert result.returncode == 0
+    assert [item["id"] for item in payload["data"]["items"]] == expected_ids
+    assert payload["data"]["pagination"]["total_items"] == len(expected_ids)
+    assert payload["data"]["pagination"]["total_pages"] == 1
+
+
+def test_pagination_boundaries_respect_total_and_overshoot(tmp_path):
+    workspace, config_path, _ = make_boundary_workspace(tmp_path)
+
+    exact_fit = run_json(
+        "--config",
+        str(config_path),
+        "--strategy",
+        "date",
+        "--selector",
+        "date:year:2024",
+        "--tags",
+        "family",
+        "--page",
+        "1",
+        "--page-size",
+        "3",
+        cwd=workspace,
+    )
+    assert exact_fit[0].returncode == 0
+    assert exact_fit[1]["data"]["items"] == [
+        {
+            "id": 1,
+            "filename": "jan10.jpg",
+            "creation_date": "2024-01-10",
+            "tags": ["family"],
+        },
+        {
+            "id": 3,
+            "filename": "feb01.jpg",
+            "creation_date": "2024-02-01",
+            "tags": ["family"],
+        },
+        {
+            "id": 5,
+            "filename": "feb29b.jpg",
+            "creation_date": "2024-02-29",
+            "tags": ["family"],
+        },
+    ]
+    assert exact_fit[1]["data"]["pagination"] == {
+        "page": 1,
+        "page_size": 3,
+        "total_items": 3,
+        "total_pages": 1,
+        "has_previous": False,
+        "has_next": False,
+    }
+
+    last_page = run_json(
+        "--config",
+        str(config_path),
+        "--strategy",
+        "date",
+        "--selector",
+        "date:month:2024-02",
+        "--page",
+        "2",
+        "--page-size",
+        "2",
+        cwd=workspace,
+    )
+    assert last_page[0].returncode == 0
+    assert [item["id"] for item in last_page[1]["data"]["items"]] == [5]
+    assert last_page[1]["data"]["pagination"]["has_previous"] is True
+    assert last_page[1]["data"]["pagination"]["has_next"] is False
+
+    overshoot = run_json(
+        "--config",
+        str(config_path),
+        "--strategy",
+        "date",
+        "--selector",
+        "date:month:2024-02",
+        "--page",
+        "3",
+        "--page-size",
+        "2",
+        cwd=workspace,
+    )
+    assert overshoot[0].returncode == 0
+    assert overshoot[1]["data"]["items"] == []
+    assert overshoot[1]["data"]["pagination"]["total_items"] == 3
+    assert overshoot[1]["data"]["pagination"]["total_pages"] == 2
+    assert overshoot[1]["data"]["pagination"]["page"] == 3
+
+
+def test_undated_node_is_empty_when_database_has_only_dated_rows(tmp_path):
+    database_path = tmp_path / "only-dated.db"
+    create_database(
+        database_path,
+        [
+            (1, "private/only.jpg", "2024-01-10", "family"),
+        ],
+    )
+    config_path = write_config(tmp_path, database_path)
+
+    result, payload = run_json(
+        "--config",
+        str(config_path),
+        "--strategy",
+        "date",
+        "--selector",
+        "date:undated",
+        cwd=tmp_path,
+    )
+
+    assert result.returncode == 0
+    assert payload["data"]["items"] == []
+    assert payload["data"]["pagination"]["total_items"] == 0
+    assert payload["data"]["pagination"]["total_pages"] == 0
+
+
+def test_dated_nodes_are_empty_when_database_has_only_undated_rows(tmp_path):
+    database_path = tmp_path / "only-undated.db"
+    create_database(
+        database_path,
+        [
+            (1, "private/null.jpg", None, "family"),
+            (2, "private/empty.jpg", "", None),
+        ],
+    )
+    config_path = write_config(tmp_path, database_path)
+
+    for selector in ("date:year:2024", "date:month:2024-01", "date:day:2024-01-10"):
+        result, payload = run_json(
+            "--config",
+            str(config_path),
+            "--strategy",
+            "date",
+            "--selector",
+            selector,
+            cwd=tmp_path,
+        )
+
+        assert result.returncode == 0
+        assert payload["data"]["items"] == []
+        assert payload["data"]["pagination"]["total_items"] == 0
+        assert payload["data"]["pagination"]["total_pages"] == 0
+
+
+def test_missing_dates_are_classified_undated_and_returned_as_null_for_non_text(
+    tmp_path,
+):
+    workspace, config_path, _ = make_boundary_workspace(tmp_path)
+
+    result, payload = run_json(
+        "--config",
+        str(config_path),
+        "--strategy",
+        "date",
+        "--selector",
+        "date:undated",
+        cwd=workspace,
+    )
+
+    assert result.returncode == 0
+    by_id = {item["id"]: item for item in payload["data"]["items"]}
+    assert set(by_id) == {7, 8, 9, 10, 11, 12, 13}
+    assert by_id[12]["creation_date"] is None
+    assert by_id[13]["creation_date"] is None
+    # Raw string values are returned unchanged for display.
+    assert by_id[7]["creation_date"] == ""
+    assert by_id[8]["creation_date"] == "   "
+
+
+def test_tree_node_counts_match_listing_totals(tmp_path):
+    workspace, config_path, database_path = make_boundary_workspace(tmp_path)
+
+    tree_result = run_script(
+        "tree_tool.py",
+        "--config",
+        str(config_path),
+        "--strategy",
+        "date",
+        "--output",
+        "json",
+        cwd=workspace,
+    )
+    assert tree_result.returncode == 0
+    tree_payload = json.loads(tree_result.stdout)
+    assert tree_payload["schema_version"] == 1
+
+    def walk(nodes):
+        for node in nodes:
+            yield node
+            yield from walk(node.get("children", []))
+
+    for node in walk(tree_payload["data"]["nodes"]):
+        result, payload = run_json(
+            "--config",
+            str(config_path),
+            "--strategy",
+            "date",
+            "--selector",
+            node["query_selector"],
+            cwd=workspace,
+        )
+
+        assert result.returncode == 0
+        assert payload["data"]["pagination"]["total_items"] == node["image_count"]
+
+
+def test_selector_queries_do_not_modify_database(tmp_path):
+    workspace, config_path, database_path = make_boundary_workspace(tmp_path)
+    original_database = database_path.read_bytes()
+
+    for selector in ("date:year:2024", "date:undated", "date:day:2024-02-29"):
+        result = run_script(
+            "list_images.py",
+            "--config",
+            str(config_path),
+            "--strategy",
+            "date",
+            "--selector",
+            selector,
+            "--output",
+            "json",
+            cwd=workspace,
+        )
+        assert result.returncode == 0
+
+    assert database_path.read_bytes() == original_database
+    assert not database_path.with_name("boundary.db-journal").exists()
