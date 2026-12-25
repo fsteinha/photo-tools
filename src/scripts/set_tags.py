@@ -44,8 +44,7 @@ def _run_json(args):
         )
 
     tags = [tag.strip() for tag in args.tags.split(",") if tag.strip()]
-    identifier = args.id if args.id is not None else args.name
-    if set_tags(db, identifier, tags):
+    if set_tags(db, args.id, tags):
         return {"updated": True}
     if db.get_error() != db.ERROR_STAT_NONE:
         raise CliToolError(
@@ -91,6 +90,8 @@ def parse_args():
     add_output_argument(parser)
     argcomplete.autocomplete(parser)
     args = parser.parse_args()
+    if args.output == "json" and args.id is None:
+        parser.error("--id is required for JSON output.")
     if args.id is None and not args.name:
         parser.error("--id or --name is required")
     if args.id is not None and args.name is not None:

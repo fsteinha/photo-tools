@@ -170,10 +170,11 @@ python3 src/scripts/search_images.py --date 2023-05-17 \
   --config /absolute/path/config.json --output json
 ```
 
-Successful results use `{"schema_version": 1, "ok": true, "data": {...}}`.
-Handled errors use `{"schema_version": 1, "ok": false, "error": {"code": "...",
-"message": "..."}}`; operation-specific result fields are documented in the
-[P1-T04 CLI contract plan](websrv/doc/p1-t04-plan.md).
+Successful results and handled errors use the version 1 envelope by default.
+`search_images.py` JSON output uses envelope version 2 and returns matching
+database IDs and a count instead of filesystem paths. Operation-specific result
+fields are documented in the [P1-T04 CLI contract plan](websrv/doc/p1-t04-plan.md)
+and [P3-T05 implementation plan](websrv/doc/p3-t05-plan.md).
 
 In JSON mode, exit codes are `0` for a completed operation, `2` for invalid
 arguments/configuration, `3` for an expected unsuccessful domain result, and
@@ -251,6 +252,10 @@ python3 src/scripts/search_images.py --tags family,beach --config /absolute/path
 
 Prints one image path per line. Dates come from the EXIF creation time (`creation_date`, `YYYY-MM-DD`); rows without EXIF are excluded from date searches. Tag searches require all given tags to be present (AND match).
 
+With `--output json`, search results use envelope version 2 and return
+`{"ids": [...], "count": n}` without photo paths. The text command above retains
+its path-oriented output.
+
 ### Set tags
 
 ```bash
@@ -259,6 +264,7 @@ python3 src/scripts/set_tags.py --name 2023_05_17__10_30_45 --tags vacation --co
 ```
 
 Looks up the image by DB row ID (`--id`) or by its filename stem (`--name`, e.g. `2023_05_17__10_30_45`).
+JSON mode requires `--id`; `--name` remains available only in text mode.
 
 ## Architecture
 

@@ -1,13 +1,353 @@
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 import os
+import stat
 from typing import List, Optional, Tuple
 import inspect
 
 from .image import CImage
 from .notification import Notification
 from . import version as schema_version
+
+
+class DatabaseSchemaError(sqlite3.DatabaseError):
+    """The database does not contain the current image metadata schema."""
+
+
+@dataclass(frozen=True)
+class ImageQueryFilter:
+    """A trusted strategy-owned SQL predicate and its bound values."""
+
+    predicate: str
+    parameters: Tuple = ()
+
+    def __post_init__(self):
+        if not isinstance(self.predicate, str) or not self.predicate.strip():
+            raise ValueError("An image query predicate is required.")
+        if not isinstance(self.parameters, tuple):
+            raise ValueError("Image query parameters must be a tuple.")
+
+
+@contextmanager
+def _read_only_image_database(database_path):
+    """Open a supported image database in one read-only snapshot."""
+    database_path = Path(database_path)
+    if not database_path.is_absolute():
+        raise ValueError("The database path must be absolute.")
+    try:
+        database_stat = database_path.stat()
+    except FileNotFoundError as error:
+        raise FileNotFoundError(
+            "The configured database does not exist."
+        ) from error
+    if not stat.S_ISREG(database_stat.st_mode):
+        raise sqlite3.DatabaseError("The configured database is not a regular file.")
+
+    connection = sqlite3.connect(
+        f"{database_path.as_uri()}?mode=ro",
+        uri=True,
+    )
+    try:
+        connection.execute("PRAGMA query_only = ON")
+        connection.execute("BEGIN")
+        column_info = {
+            row[1]: row
+            for row in connection.execute("PRAGMA table_info(images)").fetchall()
+        }
+        required_columns = {
+            "path",
+            "creation_date",
+            "tags",
+        }
+        id_column = column_info.get("id")
+        if (
+            schema_version.get_db_version(connection) != schema_version.CURRENT_VERSION
+            or not required_columns.issubset(column_info)
+            or id_column is None
+            or not isinstance(id_column[2], str)
+            or id_column[2].upper() != "INTEGER"
+            or id_column[5] != 1
+        ):
+            raise DatabaseSchemaError("The image metadata schema is unsupported.")
+        yield connection
+    finally:
+        connection.close()
+
+
+def _parse_canonical_date(value):
+    if (
+        not isinstance(value, str)
+        or len(value) != 10
+        or value[4] != "-"
+        or value[7] != "-"
+        or not all("0" <= character <= "9" for character in value[:4])
+        or not all("0" <= character <= "9" for character in value[5:7])
+        or not all("0" <= character <= "9" for character in value[8:10])
+    ):
+        return None
+    try:
+        parsed = date(int(value[:4]), int(value[5:7]), int(value[8:10]))
+    except ValueError:
+        return None
+    return parsed if parsed.isoformat() == value else None
+
+
+def list_image_metadata_page(
+    database_path,
+    page,
+    page_size,
+    max_page_size,
+    query_filter=None,
+    tags=None,
+):
+    """Return one deterministic metadata page using a read-only snapshot."""
+    for name, value in (
+        ("page", page),
+        ("page_size", page_size),
+        ("max_page_size", max_page_size),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer.")
+    if page_size > max_page_size:
+        raise ValueError("page_size must not exceed max_page_size.")
+    if query_filter is not None and not isinstance(
+        query_filter,
+        ImageQueryFilter,
+    ):
+        raise ValueError("query_filter must be an ImageQueryFilter.")
+    if tags is None:
+        normalized_tags = ()
+    elif isinstance(tags, (list, tuple)):
+        if any(not isinstance(tag, str) for tag in tags):
+            raise ValueError("tags must contain only strings.")
+        normalized_tags = tuple(tag.strip() for tag in tags if tag.strip())
+    else:
+        raise ValueError("tags must be a list or tuple of strings.")
+
+    with _read_only_image_database(database_path) as connection:
+        if query_filter is not None:
+            connection.create_function(
+                "photo_is_canonical_date",
+                1,
+                lambda value: int(_parse_canonical_date(value) is not None),
+                deterministic=True,
+            )
+        if normalized_tags:
+            connection.create_function(
+                "photo_has_exact_tag",
+                2,
+                _has_exact_tag,
+                deterministic=True,
+            )
+        conditions = []
+        query_parameters = []
+        if query_filter is not None:
+            conditions.append(f"({query_filter.predicate})")
+            query_parameters.extend(query_filter.parameters)
+        for tag in normalized_tags:
+            conditions.append("photo_has_exact_tag(tags, ?) = 1")
+            query_parameters.append(tag)
+        where_clause = (
+            f" WHERE {' AND '.join(conditions)}"
+            if conditions
+            else ""
+        )
+
+        total_items = connection.execute(
+            f"SELECT COUNT(*) FROM images{where_clause}",
+            query_parameters,
+        ).fetchone()[0]
+        total_pages = (total_items + page_size - 1) // page_size
+        if page <= total_pages:
+            offset = (page - 1) * page_size
+            try:
+                rows = connection.execute(
+                    "SELECT id, path, creation_date, tags "
+                    f"FROM images{where_clause} "
+                    "ORDER BY id ASC LIMIT ? OFFSET ?",
+                    (
+                        *query_parameters,
+                        min(page_size, total_items),
+                        offset,
+                    ),
+                ).fetchall()
+            except OverflowError as error:
+                raise ValueError(
+                    "Pagination values exceed the database integer range."
+                ) from error
+        else:
+            rows = ()
+
+        items = []
+        for image_id, stored_path, creation_date, tags in rows:
+            if creation_date is not None and not isinstance(creation_date, str):
+                creation_date = None
+            if (
+                type(image_id) is not int
+                or not isinstance(stored_path, str)
+                or not stored_path
+                or (tags is not None and not isinstance(tags, str))
+            ):
+                raise DatabaseSchemaError(
+                    "The image metadata contains invalid values."
+                )
+            filename = Path(stored_path).name
+            if not filename:
+                raise DatabaseSchemaError(
+                    "The image metadata contains an invalid stored filename."
+                )
+            items.append({
+                "id": image_id,
+                "filename": filename,
+                "creation_date": creation_date,
+                "tags": [
+                    tag.strip()
+                    for tag in (tags or "").split(",")
+                    if tag.strip()
+                ],
+            })
+
+        return {
+            "items": items,
+            "pagination": {
+                "page": page,
+                "page_size": page_size,
+                "total_items": total_items,
+                "total_pages": total_pages,
+                "has_previous": page > 1,
+                "has_next": page < total_pages,
+            },
+        }
+
+
+def _has_exact_tag(stored_tags, requested_tag):
+    if not isinstance(stored_tags, str):
+        return 0
+    return int(
+        requested_tag
+        in {tag.strip() for tag in stored_tags.split(",") if tag.strip()}
+    )
+
+
+def search_image_ids(database_path, date=None, date_from=None, date_to=None, tags=None):
+    """Return matching stable database IDs without resolving photo paths."""
+    if date is not None:
+        date_from = date
+        date_to = date
+    if tags is None:
+        normalized_tags = ()
+    elif isinstance(tags, (list, tuple)):
+        if any(not isinstance(tag, str) for tag in tags):
+            raise ValueError("tags must contain only strings.")
+        normalized_tags = tuple(tag.strip() for tag in tags if tag.strip())
+    else:
+        raise ValueError("tags must be a list or tuple of strings.")
+
+    conditions = []
+    parameters = []
+    if date_from is not None or date_to is not None:
+        conditions.append("typeof(creation_date) = 'text'")
+    if date_from is not None:
+        conditions.append("creation_date >= ?")
+        parameters.append(date_from)
+    if date_to is not None:
+        conditions.append("creation_date <= ?")
+        parameters.append(date_to)
+    for tag in normalized_tags:
+        conditions.append("photo_has_exact_tag(tags, ?) = 1")
+        parameters.append(tag)
+    where_clause = (
+        f" WHERE {' AND '.join(conditions)}"
+        if conditions
+        else ""
+    )
+
+    with _read_only_image_database(database_path) as connection:
+        if normalized_tags:
+            connection.create_function(
+                "photo_has_exact_tag",
+                2,
+                _has_exact_tag,
+                deterministic=True,
+            )
+        rows = connection.execute(
+            f"SELECT id FROM images{where_clause} ORDER BY id ASC",
+            parameters,
+        ).fetchall()
+
+    ids = [row[0] for row in rows]
+    if any(type(image_id) is not int for image_id in ids):
+        raise DatabaseSchemaError("The image database contains invalid IDs.")
+    return {"ids": ids, "count": len(ids)}
+
+
+def build_date_tree(database_path):
+    """Build chronological date nodes and an optional undated node."""
+    with _read_only_image_database(database_path) as connection:
+        grouped_dates = connection.execute(
+            "SELECT creation_date, COUNT(*) FROM images GROUP BY creation_date"
+        ).fetchall()
+
+    year_groups = {}
+    undated_count = 0
+    for creation_date, image_count in grouped_dates:
+        parsed_date = _parse_canonical_date(creation_date)
+        if parsed_date is None:
+            undated_count += image_count
+            continue
+        year_groups.setdefault(parsed_date.year, {}).setdefault(
+            parsed_date.month,
+            {},
+        )[parsed_date.day] = image_count
+
+    nodes = []
+    for year in sorted(year_groups):
+        month_nodes = []
+        year_count = 0
+        for month in sorted(year_groups[year]):
+            day_nodes = []
+            month_count = 0
+            for day in sorted(year_groups[year][month]):
+                image_count = year_groups[year][month][day]
+                node_date = date(year, month, day).isoformat()
+                month_count += image_count
+                day_nodes.append({
+                    "selector": f"date:day:{node_date}",
+                    "level": "day",
+                    "label": node_date,
+                    "image_count": image_count,
+                    "children": [],
+                })
+            year_count += month_count
+            month_label = f"{year:04d}-{month:02d}"
+            month_nodes.append({
+                "selector": f"date:month:{month_label}",
+                "level": "month",
+                "label": month_label,
+                "image_count": month_count,
+                "children": day_nodes,
+            })
+        nodes.append({
+            "selector": f"date:year:{year:04d}",
+            "level": "year",
+            "label": f"{year:04d}",
+            "image_count": year_count,
+            "children": month_nodes,
+        })
+
+    if undated_count:
+        nodes.append({
+            "selector": "date:undated",
+            "level": "undated",
+            "label": "Undated",
+            "image_count": undated_count,
+            "children": [],
+        })
+    return {"nodes": nodes}
+
 
 class CPigDb:
     # class constants
@@ -620,17 +960,21 @@ class CPigDb:
         tags_str = ",".join(tags) if tags else None
         try:
             with self._connect() as conn:
-                if isinstance(identifier, int):
-                    row = conn.execute(
-                        f"SELECT {self.KEY_PATH} FROM images WHERE id=?", (identifier,)
-                    ).fetchone()
-                else:
-                    row = None
-                    for (stored_path,) in conn.execute(f"SELECT {self.KEY_PATH} FROM images").fetchall():
-                        stem = os.path.basename(stored_path).rsplit(".", 1)[0]
-                        if stem == identifier:
-                            row = (stored_path,)
-                            break
+                if type(identifier) is int:
+                    cursor = conn.execute(
+                        f"UPDATE images SET {self.KEY_TAGS}=? WHERE id=?",
+                        (tags_str, identifier),
+                    )
+                    return cursor.rowcount == 1
+
+                row = None
+                for (stored_path,) in conn.execute(
+                    f"SELECT {self.KEY_PATH} FROM images"
+                ).fetchall():
+                    stem = os.path.basename(stored_path).rsplit(".", 1)[0]
+                    if stem == identifier:
+                        row = (stored_path,)
+                        break
                 if row is None:
                     return False
                 conn.execute(

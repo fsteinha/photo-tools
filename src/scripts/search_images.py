@@ -9,12 +9,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
-from lib.cpigdb import CPigDb
+from lib.cpigdb import CPigDb, search_image_ids
 from lib.logger import get_logger
 from lib.cli_output import (
     CliArgumentParser,
     CliOutput,
-    CliToolError,
     add_output_argument,
     absolute_path,
     execute_json,
@@ -37,29 +36,14 @@ def search_images(db: CPigDb, date=None, date_from=None, date_to=None, tags=None
 
 def _run_json(args):
     config = load_required_config(args.config)
-    db = CPigDb(config.get_db_path(), config.get_images_path())
-    if db.get_error() != db.ERROR_STAT_NONE:
-        raise CliToolError(
-            "DATABASE_OPERATION_FAILED",
-            "The database could not be opened.",
-            4,
-        )
-
     tags = [tag.strip() for tag in args.tags.split(",") if tag.strip()] if args.tags else None
-    result = search_images(
-        db,
+    return search_image_ids(
+        config.get_db_path(),
         date=args.date,
         date_from=args.date_from,
         date_to=args.date_to,
         tags=tags,
     )
-    if db.get_error() != db.ERROR_STAT_NONE:
-        raise CliToolError(
-            "DATABASE_OPERATION_FAILED",
-            "The search could not be completed.",
-            4,
-        )
-    return result
 
 
 def _run_text(args):
@@ -85,7 +69,10 @@ def _run_text(args):
 def main():
     args = parse_args()
     if args.output == "json":
-        return execute_json(CliOutput(args.output), lambda: _run_json(args))
+        return execute_json(
+            CliOutput(args.output, schema_version=2),
+            lambda: _run_json(args),
+        )
     return execute_text(lambda: _run_text(args))
 
 
@@ -100,7 +87,10 @@ def _iso_date(value):
 
 
 def parse_args():
-    parser = CliArgumentParser(description="Search the image database.")
+    parser = CliArgumentParser(
+        description="Search the image database.",
+        json_schema_version=2,
+    )
     parser.add_argument("--date", type=_iso_date, help="Exact date (YYYY-MM-DD)")
     parser.add_argument("--from", dest="date_from", type=_iso_date, help="Start of date range (YYYY-MM-DD)")
     parser.add_argument("--to", dest="date_to", type=_iso_date, help="End of date range (YYYY-MM-DD)")

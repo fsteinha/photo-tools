@@ -23,6 +23,10 @@ class CliToolError(Exception):
 class CliArgumentParser(argparse.ArgumentParser):
     """Argument parser that emits the JSON error envelope when requested."""
 
+    def __init__(self, *args, json_schema_version=1, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.json_schema_version = json_schema_version
+
     def parse_args(self, args=None, namespace=None):
         tokens = list(sys.argv[1:] if args is None else args)
         self._json_output_requested = any(
@@ -34,7 +38,11 @@ class CliArgumentParser(argparse.ArgumentParser):
 
     def error(self, message):
         if getattr(self, "_json_output_requested", False):
-            CliOutput.write_error("INVALID_ARGUMENTS", "Invalid command-line arguments.")
+            CliOutput.write_error(
+                "INVALID_ARGUMENTS",
+                "Invalid command-line arguments.",
+                schema_version=self.json_schema_version,
+            )
             self.exit(2)
         super().error(message)
 
@@ -68,8 +76,15 @@ def load_required_config(path):
 class CliOutput:
     """Write one versioned JSON envelope while keeping diagnostics off stdout."""
 
-    def __init__(self, output_format):
+    def __init__(self, output_format, schema_version=1):
+        if (
+            isinstance(schema_version, bool)
+            or not isinstance(schema_version, int)
+            or schema_version < 1
+        ):
+            raise ValueError("schema_version must be a positive integer.")
         self.json_mode = output_format == "json"
+        self.schema_version = schema_version
         if self.json_mode:
             get_logger().set_console_stream(sys.stderr)
 
@@ -84,7 +99,7 @@ class CliOutput:
     def success(self, data):
         if self.json_mode:
             print(json.dumps({
-                "schema_version": 1,
+                "schema_version": self.schema_version,
                 "ok": True,
                 "data": data,
             }))
@@ -92,13 +107,18 @@ class CliOutput:
 
     def error(self, code, message, exit_code, details=None):
         if self.json_mode:
-            self.write_error(code, message, details=details)
+            self.write_error(
+                code,
+                message,
+                details=details,
+                schema_version=self.schema_version,
+            )
         else:
             print(message, file=sys.stderr)
         return exit_code
 
     @staticmethod
-    def write_error(code, message, details=None):
+    def write_error(code, message, details=None, schema_version=1):
         error = {
             "code": code,
             "message": message,
@@ -106,7 +126,7 @@ class CliOutput:
         if details is not None:
             error["details"] = details
         print(json.dumps({
-            "schema_version": 1,
+            "schema_version": schema_version,
             "ok": False,
             "error": error,
         }))

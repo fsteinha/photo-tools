@@ -9,7 +9,7 @@ from conftest import make_jpeg
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from lib.cpigdb import CPigDb
+from lib.cpigdb import CPigDb, search_image_ids
 
 
 @pytest.fixture
@@ -62,6 +62,27 @@ def test_search_by_tags(populated_db):
     assert result["count"] == 3
     result = db.search(tags=["nonexistent"])
     assert result["count"] == 0
+
+
+def test_search_image_ids_preserve_filters_and_do_not_resolve_photo_files(
+    populated_db,
+):
+    db, _ = populated_db
+    with db._connect() as connection:
+        image_id, stored_path = connection.execute(
+            "SELECT id, path FROM images WHERE creation_date = ?",
+            ("2023-05-17",),
+        ).fetchone()
+    db._resolve_stored_path(stored_path).unlink()
+
+    result = search_image_ids(
+        db.file_name,
+        date_from="2023-05-17",
+        date_to="2023-05-18",
+        tags=["family"],
+    )
+
+    assert result == {"ids": [image_id, 3], "count": 2}
 
 
 def test_search_excludes_rows_without_date(populated_db):

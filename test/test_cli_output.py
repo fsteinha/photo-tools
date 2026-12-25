@@ -19,10 +19,10 @@ def _write_config(workspace, *, db_path=None, images_path=None):
     return config_path
 
 
-def _run_json(script, *args, cwd):
+def _run_json(script, *args, cwd, schema_version=1):
     result = run_script(script, *args, "--output", "json", cwd=cwd)
     payload = json.loads(result.stdout)
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == schema_version
     assert result.stdout.strip()
     return result, payload
 
@@ -67,13 +67,18 @@ def test_json_contract_for_all_web_tools(workspace):
         "--config",
         str(config_path),
         cwd=workspace,
+        schema_version=2,
     )
     assert result.returncode == 0
     assert payload["ok"] is True
-    assert payload["data"]["count"] == 1
-    assert payload["data"]["paths"] == [
-        str(workspace / "external-photos/2023/2023-05/2023_05_17__10_30_45.jpg")
-    ]
+    with sqlite3.connect(workspace / "cpig_database.db") as connection:
+        image_id = connection.execute(
+            "SELECT id FROM images WHERE creation_date = ?",
+            ("2023-05-17",),
+        ).fetchone()[0]
+    assert payload["data"] == {"ids": [image_id], "count": 1}
+    assert "paths" not in payload["data"]
+    assert str(workspace / "external-photos") not in result.stdout
 
     result, payload = _run_json(
         "search_images.py",
@@ -82,15 +87,16 @@ def test_json_contract_for_all_web_tools(workspace):
         "--config",
         str(config_path),
         cwd=workspace,
+        schema_version=2,
     )
     assert result.returncode == 0
     assert payload["ok"] is True
-    assert payload["data"] == {"paths": [], "count": 0}
+    assert payload["data"] == {"ids": [], "count": 0}
 
     result, payload = _run_json(
         "set_tags.py",
-        "--name",
-        "2023_05_17__10_30_45",
+        "--id",
+        str(image_id),
         "--tags",
         "family",
         "--config",
@@ -121,14 +127,30 @@ def test_json_errors_use_envelope_and_standard_exit_codes(workspace):
     config_path = _write_config(workspace)
 
     result, payload = _run_json(
+        "set_tags.py",
+        "--name",
+        "legacy-name",
+        "--tags",
+        "family",
+        "--config",
+        str(config_path),
+        cwd=workspace,
+    )
+    assert result.returncode == 2
+    assert payload["schema_version"] == 1
+    assert payload["error"]["code"] == "INVALID_ARGUMENTS"
+
+    result, payload = _run_json(
         "search_images.py",
         "--date",
         "not-a-date",
         "--config",
         str(config_path),
         cwd=workspace,
+        schema_version=2,
     )
     assert result.returncode == 2
+    assert payload["schema_version"] == 2
     assert payload["ok"] is False
     assert payload["error"]["code"] == "INVALID_ARGUMENTS"
 
@@ -141,8 +163,8 @@ def test_json_errors_use_envelope_and_standard_exit_codes(workspace):
     assert create_result.returncode == 0
     result, payload = _run_json(
         "set_tags.py",
-        "--name",
-        "missing-image",
+        "--id",
+        "999999",
         "--tags",
         "family",
         "--config",
@@ -152,6 +174,46 @@ def test_json_errors_use_envelope_and_standard_exit_codes(workspace):
     assert result.returncode == 3
     assert payload["ok"] is False
     assert payload["error"]["code"] == "IMAGE_NOT_FOUND"
+
+
+def test_json_tag_update_targets_the_requested_id_with_duplicate_stems(workspace):
+    config_path = _write_config(workspace)
+    create_result, _ = _run_json(
+        "create_db.py",
+        "--config",
+        str(config_path),
+        cwd=workspace,
+    )
+    assert create_result.returncode == 0
+    with closing(
+        sqlite3.connect(workspace / "cpig_database.db")
+    ) as connection, connection:
+        connection.executemany(
+            "INSERT INTO images (path, creation_date, tags) VALUES (?, ?, ?)",
+            [
+                ("first/shared.jpg", "2024-01-01", "original"),
+                ("second/shared.jpg", "2024-01-02", "original"),
+            ],
+        )
+
+    result, payload = _run_json(
+        "set_tags.py",
+        "--id",
+        "2",
+        "--tags",
+        "selected",
+        "--config",
+        str(config_path),
+        cwd=workspace,
+    )
+
+    assert result.returncode == 0
+    assert payload["data"] == {"updated": True}
+    with sqlite3.connect(workspace / "cpig_database.db") as connection:
+        tags_by_id = dict(
+            connection.execute("SELECT id, tags FROM images ORDER BY id")
+        )
+    assert tags_by_id == {1: "original", 2: "selected"}
 
 
 def test_json_config_and_not_found_errors_are_classified(workspace):
@@ -176,6 +238,7 @@ def test_json_config_and_not_found_errors_are_classified(workspace):
         "--config",
         str(valid_config),
         cwd=workspace,
+        schema_version=2,
     )
     assert result.returncode == 4
     assert payload["ok"] is False
@@ -255,6 +318,7 @@ def test_json_tools_require_existing_absolute_configs(workspace):
             "--config",
             str(missing_config),
             cwd=workspace,
+            schema_version=2 if script == "search_images.py" else 1,
         )
         assert result.returncode == 2
         assert payload["ok"] is False
@@ -342,6 +406,7 @@ def test_absolute_config_paths_work_from_an_unrelated_cwd(workspace):
         "--config",
         str(config_path),
         cwd=unrelated_cwd,
+        schema_version=2,
     )
     assert search_result.returncode == 0
     assert search_payload["data"]["count"] == 1
