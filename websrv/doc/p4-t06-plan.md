@@ -1,6 +1,6 @@
 # P4-T06 Implementation Plan — Isolation, Concurrency, and Regression Tests
 
-**Work-plan status:** Planned
+**Work-plan status:** Done
 
 **Requirements:** FR-011, FR-012, FR-014, NFR-003, NFR-007
 
@@ -53,4 +53,13 @@ No production-code changes in this task; this is a test-only task with no new be
 
 ## Implementation result
 
-_Not yet implemented._
+Test-only task; no production-code changes. New coverage:
+
+- `test/test_collections_concurrency.py` (2 tests): two threads interleaved on the same collection file leave the union of both sets, deduplicated and ascending, with no torn/partial write; a stale/garbage lock file plus stray temp files never corrupt the canonical path.
+- `test/test_collections_tool.py` (+5 tests): cross-UID and cross-profile isolation (COLLECTIONS_UNAUTHORIZED); same-UID different-profile independence; duplicate-member dedup in add-members; delete leaves remaining entries (then empty list) and never touches the file elsewhere; batch tag failures capture the missing image, report the present one, complete, and leave the collection file byte-identical.
+
+Verification evidence:
+
+- `.photo_tool_env/bin/python -m pytest test/test_collections_tool.py test/test_collections_concurrency.py -q` → 41 passed
+- `./test/run.sh --skip-install` → 259 passed
+

@@ -108,7 +108,7 @@ This plan turns the [web server concept](./webserver-concept.md) into sequenced,
 | P4-T03 | Use atomic writes and concurrency protection. Reject malformed files and report errors rather than replacing them with empty collections. | FR-012, NFR-003, NFR-005, NFR-007 | Done | Implementation result in [P4-T03 plan](./p4-t03-plan.md): atomic write via temp file + fsync + `os.replace` + `flock` serialization; 28 focused tests, full suite 235 passed. |
 | P4-T04 | Report stale image references and allow their removal without affecting database records or photo files. | FR-012, NFR-005, NFR-007 | Done | Implementation result in [P4-T04 plan](./p4-t04-plan.md): `stale` and `remove-stale` subcommands via explicit `--config`; 34 focused tests, full suite 241 passed. |
 | P4-T05 | Extend `set_tags.py` or add a batch tool to set tags on selected stable image IDs in one operation. | FR-008, FR-014, NFR-008 | Done | Implementation result in [P4-T05 plan](./p4-t05-plan.md): repeatable `--id` + `--collection-id` (read-only), per-image failure envelope (exit 3), 11 focused tests, full suite 252 passed. |
-| P4-T06 | Test user/profile isolation, concurrent-safe updates, duplicate members, missing images, collection deletion semantics, and batch tag failures. | FR-011, FR-012, FR-014, NFR-003, NFR-007 | Planned | Plan in [P4-T06 plan](./p4-t06-plan.md). |
+| P4-T06 | Test user/profile isolation, concurrent-safe updates, duplicate members, missing images, collection deletion semantics, and batch tag failures. | FR-011, FR-012, FR-014, NFR-003, NFR-007 | Done | Implementation result in [P4-T06 plan](./p4-t06-plan.md): new concurrency suite + 5 isolation/regression tests, 41 focused tests, full suite 259 passed. |
 
 ### Phase 4 exit criteria
 

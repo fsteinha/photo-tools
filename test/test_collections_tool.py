@@ -780,3 +780,153 @@ def test_stale_missing_config_fails_closed(tmp_path):
     result = run_stale_json(tmp_path, profile_root, record, tmp_path / "absent.json", "stale", "--id", "favorites")
     assert result.returncode == 2
     assert parse_json_output(result)["error"]["code"] == "CONFIG_NOT_FOUND"
+
+
+# --- P4-T06: isolation, concurrency, regression ---
+
+
+def _make_second_profile(tmp_path, owner_uid=1001, allowed_uids=(1001,)):
+    profile_root = tmp_path / "profile-state"
+    registry = ProfileRegistry(profile_root)
+    record = registry.register_profile(
+        display_name="Other",
+        owner_uid=owner_uid,
+        allowed_uids=allowed_uids,
+        catalog_mount_id="catalogs",
+        database_relative_path="other/library.db",
+        photo_mount_id="photos",
+        photo_root_relative_path="other",
+    )
+    return record
+
+
+def test_two_uids_and_two_profiles_stay_isolated(tmp_path):
+    profile_root, record = create_registry(tmp_path, allowed_uids=(1000,), owner_uid=1000)
+    other = _make_second_profile(tmp_path, owner_uid=1001, allowed_uids=(1001,))
+
+    own = run_list_json(tmp_path, profile_root, record, uid=1000)
+    assert own.returncode == 0
+    assert parse_json_output(own)["data"]["collection_count"] == 0
+
+    # UID 1001 may not read UID 1000's profile file.
+    foreign = run_list_json(tmp_path, profile_root, record, uid=1001)
+    assert foreign.returncode == 2
+    assert parse_json_output(foreign)["error"]["code"] == "COLLECTIONS_UNAUTHORIZED"
+
+    # UID 1000 may not read UID 1001's profile file.
+    foreign2 = run_list_json(tmp_path, profile_root, other, uid=1000)
+    assert foreign2.returncode == 2
+    assert parse_json_output(foreign2)["error"]["code"] == "COLLECTIONS_UNAUTHORIZED"
+
+
+def test_same_uid_different_profiles_have_independent_files(tmp_path):
+    profile_root, record_a = create_registry(tmp_path, allowed_uids=(1000,), owner_uid=1000)
+    # Register a second profile with the same owner UID.
+    registry = ProfileRegistry(tmp_path / "profile-state")
+    record_b = registry.register_profile(
+        display_name="Second",
+        owner_uid=1000,
+        allowed_uids=(1000,),
+        catalog_mount_id="catalogs",
+        database_relative_path="second/library.db",
+        photo_mount_id="photos",
+        photo_root_relative_path="second",
+    )
+
+    file_a = tmp_path / "collections" / "1000" / f"{record_a.profile_id}.json"
+    file_b = tmp_path / "collections" / "1000" / f"{record_b.profile_id}.json"
+    write_collection_file(file_a, {
+        "schema_version": 1, "uid": 1000, "profile_id": record_a.profile_id,
+        "collections": [{"id": "favorites", "name": "Fav", "image_ids": [1]}],
+    })
+
+    listed_b = run_list_json(tmp_path, profile_root, record_b, uid=1000)
+    assert listed_b.returncode == 0
+    assert parse_json_output(listed_b)["data"]["collection_count"] == 0
+    assert not file_b.exists()
+
+    # Mutating profile A never touches profile B's path.
+    run_mutation_json(tmp_path, profile_root, record_a, "create", "--name", "Trip")
+    assert file_b.exists() is False
+
+
+def test_add_members_with_duplicate_ids_deduplicates(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    created = run_mutation_json(tmp_path, profile_root, record, "create", "--name", "Trip")
+    new_id = parse_json_output(created)["data"]["collection"]["id"]
+
+    added = run_mutation_json(
+        tmp_path, profile_root, record, "add-members",
+        "--id", new_id,
+        "--image-id", "5",
+        "--image-id", "5",
+        "--image-id", "2",
+        "--image-id", "5",
+    )
+    assert added.returncode == 0
+
+    file_path = tmp_path / "collections" / "1000" / f"{record.profile_id}.json"
+    images = json.loads(file_path.read_text())["collections"][0]["image_ids"]
+    assert images == [2, 5]
+
+
+def test_delete_leaves_remaining_entries_and_never_recreates(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    file_path = tmp_path / "collections" / "1000" / f"{record.profile_id}.json"
+    write_collection_file(file_path, {
+        "schema_version": 1, "uid": 1000, "profile_id": record.profile_id,
+        "collections": [
+            {"id": "favorites", "name": "Fav", "image_ids": [1]},
+            {"id": "trip", "name": "Trip", "image_ids": []},
+        ],
+    })
+
+    deleted = run_mutation_json(tmp_path, profile_root, record, "delete", "--id", "favorites")
+    assert deleted.returncode == 0
+    assert parse_json_output(deleted)["data"]["collection"]["id"] == "favorites"
+
+    document = json.loads(file_path.read_text())
+    assert [c["id"] for c in document["collections"]] == ["trip"]
+
+    # Deleting the only remaining collection leaves an empty list, valid file.
+    deleted_trip = run_mutation_json(tmp_path, profile_root, record, "delete", "--id", "trip")
+    assert deleted_trip.returncode == 0
+    document = json.loads(file_path.read_text())
+    assert document["collections"] == []
+
+
+def test_batch_tag_failures_capture_missing_and_report_present(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    file_path = tmp_path / "collections" / "1000" / f"{record.profile_id}.json"
+    write_collection_file(file_path, {
+        "schema_version": 1, "uid": 1000, "profile_id": record.profile_id,
+        "collections": [{"id": "favorites", "name": "Fav", "image_ids": [2, 5]}],
+    })
+    db_path = tmp_path / "catalog.db"
+    create_database(db_path, [(2, "private/a.jpg", "2024-01-01", None)])
+    config_path = write_config(tmp_path, db_path)
+    before_bytes = file_path.read_bytes()
+
+    result = run_script(
+        "set_tags.py",
+        "--id", "2",
+        "--id", "5",
+        "--tags", "family",
+        "--config", str(config_path),
+        "--collections-root", str(tmp_path / "collections"),
+        "--profile-root", str(profile_root),
+        "--uid", "1000",
+        "--profile-id", record.profile_id,
+        "--output", "json",
+        cwd=tmp_path,
+    )
+    assert result.returncode == 3
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert payload["data"]["updated"] == [2]
+    assert [f["id"] for f in payload["data"]["failed"]] == [5]
+    assert payload["data"]["failed"][0]["error"] == "IMAGE_NOT_FOUND"
+    assert payload["data"]["updated_count"] == 1
+    assert payload["data"]["failed_count"] == 1
+    # Collection file untouched by batch tagging.
+    assert file_path.read_bytes() == before_bytes
