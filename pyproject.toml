@@ -21,6 +21,7 @@ photo-tree = "scripts.tree_tool:main"
 photo-set-tags = "scripts.set_tags:main"
 photo-profile-tool = "scripts.profile_tool:main"
 photo-collections = "scripts.collections_tool:main"
+photo-export = "scripts.export_tool:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

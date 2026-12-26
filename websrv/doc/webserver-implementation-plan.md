@@ -122,11 +122,11 @@ This plan turns the [web server concept](./webserver-concept.md) into sequenced,
 
 | Task ID | Task | Requirements | Status | Completion / evidence |
 |---|---|---|---|---|
-| P5-T01 | Add a tool to resolve a collection or selected image IDs against an authorized profile and prepare an archive in a controlled temporary/export directory. | FR-015, NFR-005, NFR-007, NFR-009 | Not started | — |
-| P5-T02 | Validate each resolved path against the configured photo root; reject traversal, symlink escapes, and unsafe archive entries. | FR-015, NFR-002, NFR-004 | Not started | — |
-| P5-T03 | Define duplicate-name handling, missing-file behavior, maximum export size, archive naming, and cleanup/expiry policy. | FR-015, NFR-004, NFR-009 | Not started | — |
-| P5-T04 | Return a job/result identifier and machine-readable status for asynchronously prepared large archives. | FR-015, NFR-005, NFR-009 | Not started | — |
-| P5-T05 | Test empty collections, missing files, duplicate filenames, unsafe paths, size limits, and cleanup. | FR-015, NFR-002, NFR-004, NFR-007 | Not started | — |
+| P5-T01 | Add a tool to resolve a collection or selected image IDs against an authorized profile and prepare an archive in a controlled temporary/export directory. | FR-015, NFR-005, NFR-007, NFR-009 | Done | 270 passed via ./test/run.sh --skip-install; websrv/doc/p5-t01-plan.md |
+| P5-T02 | Validate each resolved path against the configured photo root; reject traversal, symlink escapes, and unsafe archive entries. | FR-015, NFR-002, NFR-004 | Done | 277 passed via ./test/run.sh --skip-install; websrv/doc/p5-t02-plan.md |
+| P5-T03 | Define duplicate-name handling, missing-file behavior, maximum export size, archive naming, and cleanup/expiry policy. | FR-015, NFR-004, NFR-009 | Done | 280 passed via ./test/run.sh --skip-install; websrv/doc/p5-t03-plan.md |
+| P5-T04 | Return a job/result identifier and machine-readable status for asynchronously prepared large archives. | FR-015, NFR-005, NFR-009 | Done | 288 passed via ./test/run.sh --skip-install; websrv/doc/p5-t04-plan.md |
+| P5-T05 | Test empty collections, missing files, duplicate filenames, unsafe paths, size limits, and cleanup. | FR-015, NFR-002, NFR-004, NFR-007 | Done | 299 passed via ./test/run.sh --skip-install; websrv/doc/p5-t05-plan.md |
 
 ### Phase 5 exit criteria
 

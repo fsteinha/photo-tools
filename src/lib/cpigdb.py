@@ -1005,6 +1005,36 @@ class CPigDb:
             self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
             return None
 
+    def get_image_stored_path(self, image_id):
+        """Return the stored relative path for one image id, or None if missing.
+
+        Returns None on database error so callers can fail closed.
+        """
+        if type(image_id) is not int:
+            return None
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    f"SELECT {self.KEY_PATH} FROM images WHERE id=?", (image_id,)
+                ).fetchone()
+            return row[0] if row else None
+        except sqlite3.DatabaseError:
+            self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
+            return None
+
+    def resolve_image_path(self, stored_path):
+        """Resolve a stored relative path to an existing absolute path, or None.
+
+        Only regular files directly under a known photo root (configured
+        images_path plus the legacy root fallback) are returned; anything else
+        resolves to None so callers can fail closed.
+        """
+        candidates = self._stored_path_candidates(stored_path)
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+        return None
+
     def diagnose(self, b_print=False) -> dict:
         """Performs a consistency check and returns a report."""
         report = {
