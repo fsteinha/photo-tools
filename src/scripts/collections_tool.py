@@ -38,6 +38,16 @@ class _CollectionsArgumentParser(CliArgumentParser):
         super().error(message)
 
 
+def _add_stale_arguments(parser):
+    parser.add_argument(
+        "--config",
+        required=True,
+        type=absolute_path,
+        help="Absolute path to the server-managed configuration file.",
+    )
+    parser.add_argument("--id", required=True)
+
+
 def _positive_int(value):
     try:
         parsed = int(value)
@@ -139,6 +149,21 @@ def parse_args(argv=None):
         help="Stable positive integer image ID (repeatable).",
     )
 
+
+    stale_parser = commands.add_parser(
+        "stale",
+        help="Report image IDs in a collection that are missing from the database.",
+    )
+    _add_common_arguments(stale_parser)
+    _add_stale_arguments(stale_parser)
+
+    remove_stale_parser = commands.add_parser(
+        "remove-stale",
+        help="Remove image IDs confirmed missing from the database.",
+    )
+    _add_common_arguments(remove_stale_parser)
+    _add_stale_arguments(remove_stale_parser)
+
     return parser.parse_args(argv)
 
 
@@ -161,6 +186,10 @@ def _run(args):
         return store.add_members(args.id, args.image_id)
     if args.command == "remove-members":
         return store.remove_members(args.id, args.image_id)
+    if args.command == "stale":
+        return store.find_stale_members(args.config, args.id)
+    if args.command == "remove-stale":
+        return store.remove_stale_members(args.config, args.id)
     raise CliToolError("INVALID_ARGUMENTS", "Unsupported collections operation.", 2)
 
 
@@ -172,6 +201,12 @@ def _format_text(result):
         ]
         return "\n".join(lines) if lines else "No collections."
     collection = result.get("collection")
+    if "stale_image_ids" in result:
+        stale = result["stale_image_ids"]
+        return f"{len(stale)} stale image(s): {', '.join(str(i) for i in stale)}"
+    if "removed_image_ids" in result:
+        removed = result["removed_image_ids"]
+        return f"Removed {len(removed)} stale image(s): {', '.join(str(i) for i in removed)}"
     if not collection:
         return "OK"
     return f"{collection['name']} ({collection['image_count']} images)"

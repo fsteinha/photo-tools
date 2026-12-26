@@ -986,6 +986,25 @@ class CPigDb:
             self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
             return False
 
+    def existing_image_ids(self, image_ids):
+        """Return the sorted subset of image IDs that exist in the images table.
+
+        Returns None on database error so callers can fail closed.
+        """
+        ids = [value for value in image_ids if type(value) is int]
+        if not ids:
+            return []
+        placeholders = ",".join("?" * len(ids))
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    f"SELECT id FROM images WHERE id IN ({placeholders})", ids
+                ).fetchall()
+            return sorted(row[0] for row in rows)
+        except sqlite3.DatabaseError:
+            self.__set_error__(self.ERROR_DATABASE_INTEGRITY)
+            return None
+
     def diagnose(self, b_print=False) -> dict:
         """Performs a consistency check and returns a report."""
         report = {

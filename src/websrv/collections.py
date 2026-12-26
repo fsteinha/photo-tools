@@ -6,13 +6,18 @@ collection identifiers, names, and stable image IDs only — never photo bytes,
 arbitrary host paths, or database configuration.
 """
 
+import contextlib
+import fcntl
 import json
 import os
 import stat
+import tempfile
 import uuid
 from pathlib import Path
 
 from lib.cli_output import CliToolError
+from lib.config import Config
+from lib.cpigdb import CPigDb
 
 from .profile_registry import (
     ProfileAccessDeniedError,
@@ -178,6 +183,39 @@ def _summary(collection):
     }
 
 
+def _load_database(config_path):
+    """Load the server-managed Config and open the database read-only-ish."""
+    try:
+        config = Config.load_existing(config_path)
+    except FileNotFoundError as error:
+        raise CliToolError(
+            "CONFIG_NOT_FOUND",
+            "The configuration file was not found.",
+            2,
+        ) from error
+    except ValueError as error:
+        raise CliToolError(
+            "CONFIG_INVALID",
+            "Configuration is invalid.",
+            2,
+        ) from error
+    try:
+        db = CPigDb(config.get_db_path(), config.get_images_path())
+    except Exception as error:
+        raise CliToolError(
+            "DATABASE_OPERATION_FAILED",
+            "The database could not be opened.",
+            4,
+        ) from error
+    if db.get_error() != db.ERROR_STAT_NONE:
+        raise CliToolError(
+            "DATABASE_OPERATION_FAILED",
+            "The database could not be opened.",
+            4,
+        )
+    return db
+
+
 class CollectionsStore:
     "Resolve and validate the collection file for one UID and profile."""
 
@@ -234,6 +272,82 @@ class CollectionsStore:
             ) from error
         self.profile_id = record.profile_id
         self.file_path = self.collections_root / str(self.uid) / f"{self.profile_id}.json"
+
+
+    @contextlib.contextmanager
+    def _write_lock(self):
+        "Acquire the exclusive writer lock for this UID/profile."
+        file_path = self.file_path
+        lock_path = file_path.parent / f"{self.profile_id}.json.lock"
+        try:
+            file_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(file_path.parent, 0o700)
+            descriptor = os.open(
+                str(lock_path),
+                os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+            os.chmod(lock_path, 0o600)
+        except OSError as error:
+            raise CliToolError(
+                "COLLECTIONS_UNAVAILABLE",
+                "The collection lock could not be acquired.",
+                4,
+            ) from error
+        acquired = False
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+            except OSError as error:
+                raise CliToolError(
+                    "COLLECTIONS_UNAVAILABLE",
+                    "The collection lock could not be acquired.",
+                    4,
+                ) from error
+            acquired = True
+            yield
+        finally:
+            try:
+                if acquired:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+            finally:
+                os.close(descriptor)
+
+    def _atomic_write_document(self, document):
+        file_path = self.file_path
+        temporary_path = None
+        try:
+            file_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(file_path.parent),
+                prefix=f".{self.profile_id}.json.tmp.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                os.fchmod(temporary_file.fileno(), 0o600)
+                temporary_file.write(json.dumps(document, indent=2, sort_keys=True) + "\n")
+                temporary_file.flush()
+                os.fsync(temporary_file.fileno())
+            os.replace(str(temporary_path), str(file_path))
+            temporary_path = None
+            os.chmod(file_path, 0o600)
+            os.chmod(file_path.parent, 0o700)
+        except OSError as error:
+            raise CliToolError(
+                "COLLECTIONS_UNAVAILABLE",
+                "The collection file could not be written.",
+                4,
+            ) from error
+        finally:
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink()
+                except OSError:
+                    pass
+        return self._read_validated_document()
 
     def _read_validated_document(self):
         file_path = self.file_path
@@ -357,22 +471,7 @@ class CollectionsStore:
         }
 
     def _write_document(self, document):
-        file_path = self.file_path
-        try:
-            file_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            file_path.write_text(
-                json.dumps(document, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            os.chmod(file_path, 0o600)
-            os.chmod(file_path.parent, 0o700)
-        except OSError as error:
-            raise CliToolError(
-                "COLLECTIONS_UNAVAILABLE",
-                "The collection file could not be written.",
-                4,
-            ) from error
-        return self._read_validated_document()
+        return self._atomic_write_document(document)
 
     def _require_collection(self, document, collection_id):
         if not isinstance(collection_id, str) or not collection_id.strip():
@@ -401,56 +500,114 @@ class CollectionsStore:
 
     def create_collection(self, name):
         "Create a new collection with a server-generated UUIDv4 identifier."""
-        clean_name = _validate_name(name)
-        document = self._read_validated_document()
-        existing_ids = {collection["id"] for collection in document["collections"]}
-        new_id = str(uuid.uuid4())
-        while new_id in existing_ids:
+        with self._write_lock():
+            clean_name = _validate_name(name)
+            document = self._read_validated_document()
+            existing_ids = {collection["id"] for collection in document["collections"]}
             new_id = str(uuid.uuid4())
-        document["collections"].append({
-            "id": new_id,
-            "name": clean_name,
-            "image_ids": [],
-        })
-        document = self._write_document(document)
-        _, collection = self._require_collection(document, new_id)
-        return {"collection": _summary(collection)}
+            while new_id in existing_ids:
+                new_id = str(uuid.uuid4())
+            document["collections"].append({
+                "id": new_id,
+                "name": clean_name,
+                "image_ids": [],
+            })
+            document = self._write_document(document)
+            _, collection = self._require_collection(document, new_id)
+            return {"collection": _summary(collection)}
+
 
     def rename_collection(self, collection_id, name):
-        clean_name = _validate_name(name)
-        document = self._read_validated_document()
-        index, _ = self._require_collection(document, collection_id)
-        document["collections"][index]["name"] = clean_name
-        document = self._write_document(document)
-        _, collection = self._require_collection(document, collection_id)
-        return {"collection": _summary(collection)}
+        with self._write_lock():
+            clean_name = _validate_name(name)
+            document = self._read_validated_document()
+            index, _ = self._require_collection(document, collection_id)
+            document["collections"][index]["name"] = clean_name
+            document = self._write_document(document)
+            _, collection = self._require_collection(document, collection_id)
+            return {"collection": _summary(collection)}
+
 
     def delete_collection(self, collection_id):
-        document = self._read_validated_document()
-        index, collection = self._require_collection(document, collection_id)
-        summary = _summary(collection)
-        del document["collections"][index]
-        document = self._write_document(document)
-        return {"collection": summary}
+        with self._write_lock():
+            document = self._read_validated_document()
+            index, collection = self._require_collection(document, collection_id)
+            summary = _summary(collection)
+            del document["collections"][index]
+            document = self._write_document(document)
+            return {"collection": summary}
+
 
     def add_members(self, collection_id, image_ids):
-        ids = _validate_image_ids(image_ids)
-        document = self._read_validated_document()
-        index, collection = self._require_collection(document, collection_id)
-        merged = sorted(set(collection["image_ids"]) | set(ids))
-        document["collections"][index]["image_ids"] = merged
-        document = self._write_document(document)
-        _, updated = self._require_collection(document, collection_id)
-        return {"collection": _summary(updated)}
+        with self._write_lock():
+            ids = _validate_image_ids(image_ids)
+            document = self._read_validated_document()
+            index, collection = self._require_collection(document, collection_id)
+            merged = sorted(set(collection["image_ids"]) | set(ids))
+            document["collections"][index]["image_ids"] = merged
+            document = self._write_document(document)
+            _, updated = self._require_collection(document, collection_id)
+            return {"collection": _summary(updated)}
+
 
     def remove_members(self, collection_id, image_ids):
-        ids = _validate_image_ids(image_ids)
+        with self._write_lock():
+            ids = _validate_image_ids(image_ids)
+            document = self._read_validated_document()
+            index, collection = self._require_collection(document, collection_id)
+            drop = set(ids)
+            document["collections"][index]["image_ids"] = [
+                value for value in collection["image_ids"] if value not in drop
+            ]
+            document = self._write_document(document)
+            _, updated = self._require_collection(document, collection_id)
+            return {"collection": _summary(updated)}
+
+    def find_stale_members(self, config_path, collection_id):
+        """Return the image IDs that are missing from the live database."""
         document = self._read_validated_document()
-        index, collection = self._require_collection(document, collection_id)
-        drop = set(ids)
-        document["collections"][index]["image_ids"] = [
-            value for value in collection["image_ids"] if value not in drop
-        ]
-        document = self._write_document(document)
-        _, updated = self._require_collection(document, collection_id)
-        return {"collection": _summary(updated)}
+        _, collection = self._require_collection(document, collection_id)
+        db = _load_database(config_path)
+        ids = collection["image_ids"]
+        existing = db.existing_image_ids(ids)
+        if existing is None:
+            raise CliToolError(
+                "DATABASE_OPERATION_FAILED",
+                "The database could not be queried.",
+                4,
+            )
+        stale = [image_id for image_id in ids if image_id not in set(existing)]
+        return {
+            "collection": _summary(collection),
+            "stale_image_ids": stale,
+            "missing_count": len(stale),
+        }
+
+    def remove_stale_members(self, config_path, collection_id):
+        """Remove confirmed-stale image IDs from the collection, atomically."""
+        with self._write_lock():
+            document = self._read_validated_document()
+            index, collection = self._require_collection(document, collection_id)
+            db = _load_database(config_path)
+            ids = collection["image_ids"]
+            existing = db.existing_image_ids(ids)
+            if existing is None:
+                raise CliToolError(
+                    "DATABASE_OPERATION_FAILED",
+                    "The database could not be queried.",
+                    4,
+                )
+            stale = [image_id for image_id in ids if image_id not in set(existing)]
+            if not stale:
+                return {
+                    "collection": _summary(collection),
+                    "removed_image_ids": [],
+                }
+            remaining = [image_id for image_id in ids if image_id not in set(stale)]
+            document["collections"][index]["image_ids"] = remaining
+            document = self._write_document(document)
+            _, updated = self._require_collection(document, collection_id)
+            return {
+                "collection": _summary(updated),
+                "removed_image_ids": stale,
+            }

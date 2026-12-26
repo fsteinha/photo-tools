@@ -573,3 +573,210 @@ def test_unauthorized_mutation_fails_closed(tmp_path):
     )
     assert result.returncode == 2
     assert parse_json_output(result)["error"]["code"] == "COLLECTIONS_UNAUTHORIZED"
+
+
+def test_mutation_creates_lock_file_with_restrictive_permissions(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    collections_root = tmp_path / "collections"
+    lock_path = collections_root / "1000" / f"{record.profile_id}.json.lock"
+
+    result = run_mutation_json(tmp_path, profile_root, record, "create", "--name", "Favorites")
+    assert result.returncode == 0
+    assert lock_path.exists()
+    mode = stat.S_IMODE(lock_path.stat().st_mode)
+    assert mode & 0o077 == 0
+
+
+def test_successful_mutation_leaves_no_temp_files(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    collections_root = tmp_path / "collections"
+
+    result = run_mutation_json(tmp_path, profile_root, record, "create", "--name", "Favorites")
+    assert result.returncode == 0
+    leftover = [p for p in (collections_root / "1000").iterdir() if p.name.endswith(".tmp")]
+    assert leftover == []
+
+
+def test_failed_mutation_leaves_no_temp_files_and_preserves_file(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    file_path = tmp_path / "collections" / "1000" / f"{record.profile_id}.json"
+    write_collection_file(file_path, "{")
+    before = file_path.read_bytes()
+
+    result = run_mutation_json(tmp_path, profile_root, record, "create", "--name", "X")
+    assert result.returncode == 4
+    assert file_path.read_bytes() == before
+    leftover = [p for p in file_path.parent.iterdir() if p.name.endswith(".tmp")]
+    assert leftover == []
+
+
+def test_read_only_list_does_not_create_lock_file(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+
+    listed = run_list_json(tmp_path, profile_root, record)
+    assert listed.returncode == 0
+    assert not (tmp_path / "collections" / "1000" / f"{record.profile_id}.json.lock").exists()
+
+
+def create_database(path, rows=()):
+    import sqlite3
+    from contextlib import closing
+    from lib.version import CURRENT_VERSION, KEY_DB_VERSION
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(
+            "CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "md5_hash TEXT, image_hash TEXT, path TEXT UNIQUE, creation_date TEXT, tags TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO metadata (key, value) VALUES (?, ?)",
+            (KEY_DB_VERSION, CURRENT_VERSION),
+        )
+        connection.executemany(
+            "INSERT INTO images (id, path, creation_date, tags) VALUES (?, ?, ?, ?)",
+            rows,
+        )
+
+
+def write_config(tmp_path, database_path):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps({
+            "db_path": str(database_path),
+            "images_path": str(tmp_path / "photos"),
+            "image_extensions": [".jpg", ".jpeg", ".png"],
+        }),
+        encoding="utf-8",
+    )
+    return config_path
+
+
+def run_stale_json(tmp_path, profile_root, record, config_path, command, *extra_args, uid=1000):
+    args = collection_args(tmp_path, profile_root, record, uid)
+    return run_script(
+        "collections_tool.py",
+        command,
+        *args,
+        "--config",
+        str(config_path),
+        *extra_args,
+        "--output",
+        "json",
+        cwd=tmp_path,
+    )
+
+
+def test_stale_reports_exactly_missing_ids(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    file_path = tmp_path / "collections" / "1000" / f"{record.profile_id}.json"
+    write_collection_file(file_path, {
+        "schema_version": 1,
+        "uid": 1000,
+        "profile_id": record.profile_id,
+        "collections": [{"id": "favorites", "name": "Favorites", "image_ids": [2, 5, 7]}],
+    })
+    db_path = tmp_path / "catalog.db"
+    create_database(db_path, [(2, "private/a.jpg", "2024-01-01", "family")])
+    config_path = write_config(tmp_path, db_path)
+    before_bytes = file_path.read_bytes()
+
+    result = run_stale_json(tmp_path, profile_root, record, config_path, "stale", "--id", "favorites")
+    assert result.returncode == 0
+    payload = parse_json_output(result)
+    assert payload["data"]["stale_image_ids"] == [5, 7]
+    assert payload["data"]["missing_count"] == 2
+    assert payload["data"]["collection"]["image_count"] == 3
+    # Read-only: file untouched, no lock/temp files created.
+    assert file_path.read_bytes() == before_bytes
+    leftover = [p for p in file_path.parent.iterdir() if p.name.endswith(".tmp")]
+    assert leftover == []
+    assert not (file_path.parent / f"{record.profile_id}.json.lock").exists()
+
+
+def test_stale_with_no_missing_ids_is_valid_success(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    file_path = tmp_path / "collections" / "1000" / f"{record.profile_id}.json"
+    write_collection_file(file_path, {
+        "schema_version": 1,
+        "uid": 1000,
+        "profile_id": record.profile_id,
+        "collections": [{"id": "favorites", "name": "Favorites", "image_ids": [2]}],
+    })
+    db_path = tmp_path / "catalog.db"
+    create_database(db_path, [(2, "private/a.jpg", "2024-01-01", None)])
+    config_path = write_config(tmp_path, db_path)
+
+    result = run_stale_json(tmp_path, profile_root, record, config_path, "stale", "--id", "favorites")
+    assert result.returncode == 0
+    assert parse_json_output(result)["data"]["stale_image_ids"] == []
+
+
+def test_remove_stale_removes_missing_ids_and_keeps_present(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    collections_root = tmp_path / "collections"
+    file_path = collections_root / "1000" / f"{record.profile_id}.json"
+    write_collection_file(file_path, {
+        "schema_version": 1,
+        "uid": 1000,
+        "profile_id": record.profile_id,
+        "collections": [{"id": "favorites", "name": "Favorites", "image_ids": [2, 5, 7]}],
+    })
+    db_path = tmp_path / "catalog.db"
+    create_database(db_path, [(2, "private/a.jpg", "2024-01-01", None)])
+    config_path = write_config(tmp_path, db_path)
+    before_db = db_path.read_bytes()
+
+    result = run_stale_json(tmp_path, profile_root, record, config_path, "remove-stale", "--id", "favorites")
+    assert result.returncode == 0
+    payload = parse_json_output(result)
+    assert payload["data"]["removed_image_ids"] == [5, 7]
+    assert payload["data"]["collection"]["image_count"] == 1
+
+    listed = json.loads(file_path.read_text())
+    assert listed["collections"][0]["image_ids"] == [2]
+    assert db_path.read_bytes() == before_db
+    leftover = [p for p in file_path.parent.iterdir() if p.name.endswith(".tmp")]
+    assert leftover == []
+
+
+def test_remove_stale_is_noop_when_nothing_stale(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    file_path = tmp_path / "collections" / "1000" / f"{record.profile_id}.json"
+    write_collection_file(file_path, {
+        "schema_version": 1,
+        "uid": 1000,
+        "profile_id": record.profile_id,
+        "collections": [{"id": "favorites", "name": "Favorites", "image_ids": [2]}],
+    })
+    db_path = tmp_path / "catalog.db"
+    create_database(db_path, [(2, "private/a.jpg", "2024-01-01", None)])
+    config_path = write_config(tmp_path, db_path)
+    before = file_path.read_bytes()
+
+    result = run_stale_json(tmp_path, profile_root, record, config_path, "remove-stale", "--id", "favorites")
+    assert result.returncode == 0
+    assert parse_json_output(result)["data"]["removed_image_ids"] == []
+    assert file_path.read_bytes() == before
+
+
+def test_stale_unauthorized_uid_fails_closed(tmp_path):
+    profile_root, record = create_registry(tmp_path, allowed_uids=(1000,))
+    db_path = tmp_path / "catalog.db"
+    create_database(db_path, [(2, "private/a.jpg", "2024-01-01", None)])
+    config_path = write_config(tmp_path, db_path)
+
+    result = run_stale_json(tmp_path, profile_root, record, config_path, "stale", "--id", "favorites", uid=2000)
+    assert result.returncode == 2
+    assert parse_json_output(result)["error"]["code"] == "COLLECTIONS_UNAUTHORIZED"
+
+
+def test_stale_missing_config_fails_closed(tmp_path):
+    profile_root, record = create_registry(tmp_path)
+    file_path = tmp_path / "collections" / "1000" / f"{record.profile_id}.json"
+    write_collection_file(file_path, valid_document(record.profile_id))
+
+    result = run_stale_json(tmp_path, profile_root, record, tmp_path / "absent.json", "stale", "--id", "favorites")
+    assert result.returncode == 2
+    assert parse_json_output(result)["error"]["code"] == "CONFIG_NOT_FOUND"
