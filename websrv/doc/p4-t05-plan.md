@@ -1,6 +1,6 @@
 # P4-T05 Implementation Plan — Batch Tag Updates
 
-**Work-plan status:** Planned
+**Work-plan status:** Done
 
 **Requirements:** FR-008, FR-014, NFR-008
 
@@ -83,4 +83,18 @@ Exit codes: `0` when all images updated; `3` when the batch produced any per-ima
 
 ## Implementation result
 
-_Not yet implemented._
+Implemented in `src/scripts/set_tags.py`, `src/lib/cli_output.py`, plus 11 new tests in `test/test_set_tags_batch.py`.
+
+- `--id` is now repeatable (`action='append'`); `--id 12 --id 19 --id 20` tags each listed image in one operation. A single `--id` keeps the legacy `{"updated": true}` envelope and single-image text output.
+- New `--collection-id` mode: expands to the collection's member IDs read-only via `CollectionsStore` (`_read_validated_document` + `_require_collection`); the collection file is never modified. `--collection-id` is mutually exclusive with `--id` and `--name`, requires `--uid` and `--profile-id` (validated in the argument parser so the JSON error envelope is emitted before the JSON operation starts).
+- Success data (batch mode): `{updated: [ids], failed: [{id, error, message}], updated_count, failed_count}`. Text mode prints `Updated N image(s): ...` and one `Failed <id>: <message>` line per failure; exit 3 on any per-image failure, exit 0 on full success.
+- Partial failure is carried via a new `PartialSuccess` marker in `lib/cli_output.py` (`execute_json` writes the version-1 envelope with `ok: true` and the payload as `data`, then returns the marker's exit code, 3 by default). Per-image failures (`IMAGE_NOT_FOUND`) never abort remaining images; every image is attempted.
+- Collection-side errors reuse the Phase 4 error codes: `COLLECTIONS_UNAUTHORIZED` (2) for unauthorized/missing UID-profile, `COLLECTIONS_NOT_FOUND` (4) for a missing collection, `COLLECTIONS_UNAVAILABLE` (4)/`COLLECTIONS_FILE_INVALID` (4) for storage problems, `CONFIG_NOT_FOUND`/`CONFIG_INVALID` (2) for the config, `DATABASE_OPERATION_FAILED` (4) for database open failure.
+- Envelope stays version 1.
+
+Verification evidence:
+
+- `.photo_tool_env/bin/python -m pytest test/test_set_tags_batch.py -q` → 11 passed
+- `.photo_tool_env/bin/python -m pytest test/test_cli_output.py test/test_system.py test/test_search_tags.py -q` → 31 passed (legacy behavior preserved)
+- `./test/run.sh --skip-install` → 252 passed
+

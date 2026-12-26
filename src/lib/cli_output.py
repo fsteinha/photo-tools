@@ -9,6 +9,14 @@ import sys
 from .logger import get_logger
 
 
+class PartialSuccess:
+    """Successful operation that exits non-zero (e.g. partial batch failure)."""
+
+    def __init__(self, data, exit_code=3):
+        self.data = data
+        self.exit_code = exit_code
+
+
 class CliToolError(Exception):
     """A handled CLI failure with a stable code and process status."""
 
@@ -154,6 +162,14 @@ def execute_json(output, operation):
             "The operation failed due to a database, filesystem, or internal error.",
             4,
         )
+    if isinstance(data, PartialSuccess):
+        if output.json_mode:
+            print(json.dumps({
+                "schema_version": output.schema_version,
+                "ok": True,
+                "data": data.data,
+            }))
+        return data.exit_code
     return output.success(data)
 
 
