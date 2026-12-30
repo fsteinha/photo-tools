@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in — Photo Tools</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}">
+</head>
+<body>
+  <main>
+    <div class="card">
+      <h1>Sign in to Photo Tools</h1>
+      <p class="muted">Use your Photo Tools account to continue.</p>
+      {% if notice %}
+        <div class="notice-box" role="status">{{ notice }}</div>
+      {% endif %}
+      {% if error_message %}
+        <div class="error-box" role="alert">{{ error_message }}</div>
+      {% endif %}
+      <form method="post" action="{{ url_for('auth.login') }}">
+        <label for="username">Username
+          <input type="text" id="username" name="username" autocomplete="username" required autofocus>
+        </label>
+        <label for="password">Password
+          <input type="password" id="password" name="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit">Sign in</button>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

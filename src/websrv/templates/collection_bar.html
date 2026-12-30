@@ -1,0 +1,35 @@
+{% if notice %}
+<div class="notice-box"><strong>Success.</strong> {{ notice }}</div>
+{% endif %}
+{% if error %}
+<div class="error-box"><strong>Action failed.</strong> {{ error }}</div>
+{% endif %}
+<form class="action-bar" method="post" action="{{ url_for('routes.create_collection_form') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="profile" value="{{ selected_profile }}">
+  <input type="hidden" name="return_to" value="{{ return_to | default('/collections') }}">
+  <div class="action-bar-row">
+    <input type="text" name="name" placeholder="New collection name" maxlength="200" required>
+    <button type="submit" class="btn">Create</button>
+  </div>
+</form>
+{% if selected_collection %}
+<div class="action-bar">
+  <form method="post" action="{{ url_for('routes.rename_collection_form', collection_id=selected_collection.id) }}" class="action-bar-row">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="profile" value="{{ selected_profile }}">
+    <input type="hidden" name="return_to" value="{{ return_to | default('/collections') }}">
+    <input type="text" name="name" value="{{ selected_collection.name }}" maxlength="200" required>
+    <button type="submit" class="btn">Rename</button>
+  </form>
+  <form method="post" action="{{ url_for('routes.delete_collection_form', collection_id=selected_collection.id) }}"
+        class="action-bar-row danger"
+        onsubmit="return confirm('Delete collection \"{{ selected_collection.name }}\"? Photos are not deleted.');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="profile" value="{{ selected_profile }}">
+    <input type="hidden" name="return_to" value="{{ return_to | default('/collections') }}">
+    <input type="hidden" name="confirm" value="yes">
+    <button type="submit" class="btn btn-danger">Delete collection</button>
+  </form>
+</div>
+{% endif %}

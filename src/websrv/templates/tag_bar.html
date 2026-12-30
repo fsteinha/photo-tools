@@ -1,0 +1,5 @@
+{% if tag_message %}
+<div class="{{ 'notice-box' if tag_result == 'ok' else 'error-box' }}">
+  <strong>{{ 'Tags applied.' if tag_result == 'ok' else 'Tags failed.' }}</strong> {{ tag_message }}
+</div>
+{% endif %}

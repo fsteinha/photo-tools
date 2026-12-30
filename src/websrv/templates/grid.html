@@ -1,0 +1,119 @@
+{% import "states.html" as states %}
+{% macro page_link(page_number) %}
+  {% if active_view == 'tree' %}
+    {{ url_for('routes.tree_page', profile=selected_profile, strategy=strategy if selected_selector else None, node=selected_selector, date=search_date, tags=search_tags|join(',') if search_tags else None, page=page_number, selected=grid_selected|join(',') if grid_selected else None) }}
+  {% else %}
+    {{ url_for('routes.collections_page', profile=selected_profile, collection=selected_collection.id if selected_collection else None, page=page_number, selected=grid_selected|join(',') if grid_selected else None) }}
+  {% endif %}
+{% endmacro %}
+<div class="grid-wrap">
+  {% if grid and grid.error %}
+    {{ states.error_banner("Could not load images.", grid.error) }}
+  {% elif not grid or not grid["items"] %}
+    {{ states.empty_state("No matching photos" if search_date or search_tags else "No photos yet", grid_empty_message or "This selection is empty. Try a different node or collection.") }}
+  {% else %}
+    <div class="grid-toolbar">
+      <span class="grid-count">{{ grid.total_items }} image{{ "s" if grid.total_items != 1 else "" }}</span>
+      <span class="grid-selected"{% if not grid_selected %} hidden{% endif %}>{{ grid_selected|length }} selected</span>
+    </div>
+    <ul class="grid-list">
+      {% for item in grid["items"] %}
+        <li class="grid-item">
+          <label class="grid-card{% if item.missing %} missing{% endif %}">
+            <input type="checkbox" name="selected" value="{{ item.id }}"
+                   class="js-grid-check"
+                   {% if item.id in grid_selected %}checked{% endif %}>
+            <span class="grid-thumb">
+              {% if item.missing %}
+                <span class="grid-missing-badge" title="File missing from the photo library">Missing · #{{ item.id }}</span>
+              {% else %}
+                <img src="{{ url_for('routes.image_bytes', image_id=item.id, profile=selected_profile) }}" alt="{{ item.filename }}" loading="lazy">
+              {% endif %}
+            </span>
+            <span class="grid-meta">
+              <span class="grid-name">{{ item.filename }}</span>
+              <span class="grid-date">{{ item.creation_date or "Undated" }}</span>
+              <span class="grid-tags">{{ item.tags|join(", ") if item.tags else "No tags" }}</span>
+            </span>
+          </label>
+          {% if active_view == 'collections' and selected_collection %}
+            <form class="grid-remove" method="post" action="{{ url_for('routes.members_collection_form', collection_id=selected_collection.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="profile" value="{{ selected_profile }}">
+              <input type="hidden" name="return_to" value="{{ return_to }}">
+              <input type="hidden" name="action" value="remove">
+              <input type="hidden" name="image_ids" value="{{ item.id }}">
+              <button type="submit" class="grid-remove-btn" title="Remove from collection">✕</button>
+            </form>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+    <nav class="pagination" aria-label="Pagination">
+      {% if grid.page > 1 %}
+        <a class="pager-link" href="{{ page_link(grid.page - 1) }}">← Previous</a>
+      {% else %}
+        <span class="pager-disabled">← Previous</span>
+      {% endif %}
+      <span class="pager-info">Page {{ grid.page }} of {{ grid.total_pages }}</span>
+      {% if grid.page < grid.total_pages %}
+        <a class="pager-link" href="{{ page_link(grid.page + 1) }}">Next →</a>
+      {% else %}
+        <span class="pager-disabled">Next →</span>
+      {% endif %}
+    </nav>
+    <script>
+      // Loading state: disable action buttons while a form submits.
+      (function () {
+        document.querySelectorAll('.grid-wrap form, .action-bar form, .tag-bar form').forEach(function (form) {
+          form.addEventListener('submit', function () {
+            form.classList.add('submitting');
+            var btn = form.querySelector('button[type="submit"]');
+            if (btn) btn.disabled = true;
+          });
+        });
+      })();
+      // Selection is stateless: checked ids are carried in the query string.
+      (function () {
+        var checks = document.querySelectorAll('.grid-list input[name="selected"]');
+        var selectionControls = document.getElementById('selection-controls');
+        var updateSelectionControls = function (ids) {
+          var selectedIds = ids.join(',');
+          document.querySelectorAll('.js-selected-image-ids').forEach(function (input) {
+            input.value = selectedIds;
+          });
+          if (selectionControls) {
+            selectionControls.hidden = ids.length === 0;
+          }
+          document.querySelectorAll('.js-selection-return-to').forEach(function (input) {
+            input.value = window.location.pathname + window.location.search;
+          });
+          var selectedCount = document.querySelector('.grid-selected');
+          if (selectedCount) {
+            selectedCount.textContent = ids.length + ' selected';
+            selectedCount.hidden = ids.length === 0;
+          }
+          document.querySelectorAll('.pagination a').forEach(function (link) {
+            var linkUrl = new URL(link.href);
+            if (ids.length) linkUrl.searchParams.set('selected', selectedIds);
+            else linkUrl.searchParams.delete('selected');
+            link.href = linkUrl.toString();
+          });
+        };
+        var update = function () {
+          var ids = [];
+          checks.forEach(function (input) { if (input.checked) ids.push(input.value); });
+          var url = new URL(window.location.href);
+          if (ids.length) url.searchParams.set('selected', ids.join(','));
+          else url.searchParams.delete('selected');
+          history.replaceState(null, '', url);
+          updateSelectionControls(ids);
+        };
+        checks.forEach(function (input) { input.addEventListener('change', update); });
+        updateSelectionControls(Array.from(checks).filter(function (input) {
+          return input.checked;
+        }).map(function (input) { return input.value; }));
+      })();
+    </script>
+  {% endif %}
+</div>

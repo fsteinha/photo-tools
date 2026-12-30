@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Error — Photo Tools{% endblock %}
+{% block content %}
+<div class="placeholder-card">
+  <h1>Something went wrong</h1>
+  <p class="muted">{{ message }}</p>
+  <p class="muted">Status code: {{ status_code }}</p>
+</div>
+{% endblock %}

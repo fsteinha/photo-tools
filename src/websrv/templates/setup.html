@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Set up a database — Photo Tools{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Set up your database</h2>
+  <p class="muted">No usable database is configured for your account. Choose how to continue.</p>
+
+  {% if setup_available %}
+    {% if error_message %}
+      <div class="error-box"><strong>Could not complete setup.</strong> {{ error_message }}</div>
+    {% endif %}
+    {% set form_action = url_for('routes.setup_page_post') %}
+    {% include "_setup_form.html" %}
+  {% else %}
+    <div class="notice-box">
+      {{ setup_error }}
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

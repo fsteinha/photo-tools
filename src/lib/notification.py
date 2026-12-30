@@ -1,12 +1,19 @@
 import os
 import inspect
 import logging
+import sys
 
-logging.basicConfig(
-    filename="photo-tools.log",
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s: %(message)s"
-)
+_log_file = os.environ.get("PHOTO_TOOLS_LOG_FILE", "photo-tools.log")
+_logging_options = {
+    "level": logging.INFO,
+    "format": "%(asctime)s %(levelname)s: %(message)s",
+}
+if _log_file == "stderr":
+    logging.basicConfig(stream=sys.stderr, **_logging_options)
+else:
+    logging.basicConfig(filename=_log_file, **_logging_options)
+
+
 class Notification:
     def __init__(self, logger_name=__name__):
         self.color_red = "\033[91m"

@@ -1,0 +1,48 @@
+<form method="post" action="{{ form_action }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+  <label><input type="radio" name="mode" value="create-new" {% if form.mode != 'register-existing' %}checked{% endif %}> Create a new database</label>
+  <label><input type="radio" name="mode" value="register-existing" {% if form.mode == 'register-existing' %}checked{% endif %}> Register an existing database</label>
+
+  <label>Profile name
+    <input type="text" name="display_name" value="{{ form.display_name }}" required maxlength="80">
+  </label>
+
+  <label>Catalog mount
+    <select name="catalog_mount_id" required>
+      <option value="">— select —</option>
+      {% for m in catalog_mounts %}
+        <option value="{{ m.mount_id }}" {% if form.catalog_mount_id == m.mount_id %}selected{% endif %}>{{ m.mount_id }}</option>
+      {% endfor %}
+    </select>
+  </label>
+
+  <label>Database path (relative to the selected catalog mount)
+    <input type="text" name="database_relative_path" value="{{ form.database_relative_path }}" required maxlength="256" placeholder="e.g. family/library.db">
+  </label>
+
+  <label>Photo storage mount
+    <select name="photo_mount_id" required>
+      <option value="">— select —</option>
+      {% for m in photo_mounts %}
+        <option value="{{ m.mount_id }}" {% if form.photo_mount_id == m.mount_id %}selected{% endif %}>{{ m.mount_id }}</option>
+      {% endfor %}
+    </select>
+  </label>
+
+  <label>Photo root path (relative to the selected photo mount; leave empty to use the mount root)
+    <input type="text" name="photo_root_relative_path" value="{{ form.photo_root_relative_path }}" maxlength="256" placeholder="Leave empty for the mount root, or e.g. family">
+  </label>
+
+  <label>Owner username
+    <input type="text" name="owner_username" value="{{ form.owner_username }}" required maxlength="64">
+  </label>
+
+  <label>Allowed usernames (comma-separated)
+    <input type="text" name="allowed_usernames" value="{{ form.allowed_usernames }}" required maxlength="256" placeholder="user1, user2">
+  </label>
+
+  <label><input type="checkbox" name="confirmed" value="yes" {% if form.confirmed %}checked{% endif %} required> I understand this will create or register a database.</label>
+
+  <button type="submit">Complete setup</button>
+</form>

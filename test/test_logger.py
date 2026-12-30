@@ -1,4 +1,6 @@
 """Unit tests for src/lib/logger.py."""
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -44,3 +46,38 @@ def test_levels_are_applied(capsys):
     logger.log("boom", severity="error", source="unit-test")
     captured = capsys.readouterr()
     assert "[ERROR]" in captured.out
+
+
+def test_notification_can_log_to_stderr_without_creating_a_file(tmp_path):
+    environment = {
+        **os.environ,
+        "PHOTO_TOOLS_LOG_FILE": "stderr",
+        "PYTHONPATH": str(Path(__file__).resolve().parent.parent / "src"),
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import logging; import lib.notification; "
+            "logging.getLogger().warning('deployment-log-probe')",
+        ],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert "deployment-log-probe" in result.stderr
+    assert not (tmp_path / "photo-tools.log").exists()
+
+
+def test_shared_logger_uses_stderr_mode_without_a_file_handler(monkeypatch, capsys):
+    monkeypatch.setenv("PHOTO_TOOLS_LOG_FILE", "stderr")
+
+    logger = get_logger()
+    logger.info("container-log-probe")
+
+    assert logger.file_handler is None
+    assert "container-log-probe" in capsys.readouterr().out
+    assert not Path("photo-tools.log").exists()
