@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% import "states.html" as states %}
+{% block title %}Photo tree — Photo Tools{% endblock %}
+{% block topbar_actions %}{% include "topbar_actions.html" %}{% endblock %}
+{% macro render_nodes(nodes, depth) %}
+  {% for node in nodes %}
+    <li class="tree-item{% if node.query_selector == selected_selector %} selected{% endif %}" style="--depth: {{ depth }};">
+      <div class="tree-row">
+        <a class="tree-node" href="{{ url_for('routes.tree_page', profile=selected_profile, strategy=strategy, node=node.query_selector) }}">
+          <span class="tree-caret">{% if node.children %}{{ "▾" if node.id in expanded_ids else "▸" }}{% else %}▪{% endif %}</span>
+          <span class="tree-label">{{ node.label }}</span>
+          <span class="tree-count">{{ node.image_count }}</span>
+        </a>
+      </div>
+      {% if node.children and node.id in expanded_ids %}
+        <ul class="tree-children">{{ render_nodes(node.children, depth + 1) }}</ul>
+      {% endif %}
+    </li>
+  {% endfor %}
+{% endmacro %}
+{% block sidebar %}
+  <h1>Photo tree</h1>
+  {% if tree_error %}
+    <div class="error-box"><strong>{% if tree_nodes %}Tree partially unavailable.{% else %}Tree unavailable.{% endif %}</strong> {{ tree_error }}</div>
+  {% endif %}
+  {% if tree_nodes %}
+    <ul class="tree-root">{{ render_nodes(tree_nodes, 0) }}</ul>
+  {% else %}
+    {{ states.empty_state("No tree yet", "Import photos to populate the photo tree.") }}
+  {% endif %}
+{% endblock %}
+{% block content %}
+<div class="photo-view">
+  {% include "tag_bar.html" %}
+  {% if search_error %}
+    <div class="error-box" role="alert">{{ search_error }}</div>
+  {% endif %}
+  {% if search_date or search_tags_input %}
+    <div class="grid-header">
+      <h1>Search results</h1>
+      {% if search_date %}<p class="muted">Date: {{ search_date }}</p>{% endif %}
+      {% if search_tags %}<p class="muted">Tags: {{ search_tags|join(", ") }}</p>{% endif %}
+    </div>
+  {% endif %}
+  {% if grid %}
+    {% include "grid.html" %}
+  {% elif tree_error %}
+    {{ states.error_banner("Unable to render the photo view.", tree_error) }}
+  {% else %}
+    {{ states.empty_state("No selection", "Select a node in the photo tree to view its photos.") }}
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,8 @@
+<form method="post" action="{{ url_for('routes.apply_tags_form') }}" class="tag-bar action-bar-row">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="profile" value="{{ selected_profile }}">
+  <input type="hidden" name="return_to" value="{{ return_to | default('/tree') }}" class="js-selection-return-to">
+  <input type="hidden" name="image_ids" value="{{ grid_selected|join(',') }}" class="js-selected-image-ids">
+  <input class="js-tag-input" type="text" name="tags" placeholder="Tags (comma separated)" maxlength="255" required aria-label="Tags (comma separated)">
+  <button type="submit" class="btn">Apply tags</button>
+</form>

@@ -1,0 +1,57 @@
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: websrv/Dockerfile
+    image: photo-tools-web
+    restart: unless-stopped
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=${PHOTO_TOOLS_TMPFS_SIZE:-1g}
+    volumes:
+      - accounts:/var/lib/photo-tools/accounts
+      - profiles:/var/lib/photo-tools/profiles
+      - collections:/var/lib/photo-tools/collections
+      - home:/home
+      - type: bind
+        source: ${PHOTO_TOOLS_CATALOG_ROOT:?Set PHOTO_TOOLS_CATALOG_ROOT to an existing catalog directory}
+        target: /mnt/photo-data/catalogs
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PHOTO_TOOLS_PHOTO_ROOT:?Set PHOTO_TOOLS_PHOTO_ROOT to an existing photo directory}
+        target: /mnt/photo-data/photos
+        bind:
+          create_host_path: false
+    ports:
+      - target: 8000
+        published: "${PHOTO_TOOLS_WEB_PORT:-8000}"
+        host_ip: "${PHOTO_TOOLS_BIND_ADDRESS:-127.0.0.1}"
+        protocol: tcp
+    healthcheck:
+      test: ["CMD", "setpriv", "--reuid=10001", "--regid=10001", "--clear-groups", "--", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    environment:
+      PHOTO_TOOLS_ENV: production
+      PHOTO_TOOLS_ACCOUNT_ROOT: /var/lib/photo-tools/accounts
+      PHOTO_TOOLS_PROFILE_ROOT: /var/lib/photo-tools/profiles
+      PHOTO_TOOLS_COLLECTIONS_ROOT: /var/lib/photo-tools/collections
+      PHOTO_TOOLS_HOME_ROOT: /home
+      PHOTO_TOOLS_CATALOG_ROOT: /mnt/photo-data/catalogs
+      PHOTO_TOOLS_PHOTO_ROOT: /mnt/photo-data/photos
+      PHOTO_TOOLS_MOUNT_INVENTORY: /var/lib/photo-tools/profiles/mounts.json
+      PHOTO_TOOLS_AUTH_HELPER: /usr/local/bin/photo-auth
+      PHOTO_TOOLS_JOB_DIR: /var/lib/photo-tools/profiles/jobs
+      PHOTO_TOOLS_EXPORT_DIR: /tmp/photo-tools-exports
+      PHOTO_TOOLS_STAGING_ROOT: /tmp/photo-tools-staging
+      PHOTO_TOOLS_STRICT_HTTPS: "true"
+      PHOTO_TOOLS_TMPFS_SIZE: ${PHOTO_TOOLS_TMPFS_SIZE:-1g}
+      PHOTO_TOOLS_THREADS: ${PHOTO_TOOLS_THREADS:-4}
+      PHOTO_TOOLS_LOG_FILE: stderr
+
+volumes:
+  accounts:
+  profiles:
+  collections:
+  home:

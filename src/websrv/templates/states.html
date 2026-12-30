@@ -1,0 +1,16 @@
+{% macro empty_state(title, hint) %}
+<div class="placeholder-card state-empty">
+  <h2>{{ title }}</h2>
+  <p class="muted">{{ hint }}</p>
+</div>
+{% endmacro %}
+{% macro error_banner(title, message) %}
+<div class="error-box state-error" role="alert">
+  <strong>{{ title }}</strong>
+  <p>{{ message }}</p>
+  <p><a class="state-retry" href="{{ request.full_path }}">Try again</a></p>
+</div>
+{% endmacro %}
+{% macro loading_indicator() %}
+<div class="state-loading" hidden aria-live="polite">Working…</div>
+{% endmacro %}

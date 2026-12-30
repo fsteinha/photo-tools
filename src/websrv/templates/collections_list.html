@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% import "states.html" as states %}
+{% block title %}Collections — Photo Tools{% endblock %}
+{% block topbar_actions %}{% include "topbar_actions.html" %}{% endblock %}
+{% block sidebar %}
+  <h1>Collections</h1>
+  {% if collection_error %}
+    <div class="error-box"><strong>Collection unavailable.</strong> {{ collection_error }}</div>
+  {% elif not collections %}
+    {{ states.empty_state("No collections yet", "Create a collection to organize photos.") }}
+  {% else %}
+    <ul class="tree-root">
+      {% for c in collections %}
+        <li class="tree-item{% if selected_collection and selected_collection.id == c.id %} selected{% endif %}">
+          <div class="tree-row">
+            <a class="tree-node"
+               href="{{ url_for('routes.collections_page', profile=selected_profile, collection=c.id) }}">
+              <span class="tree-caret">📚</span>
+              <span class="tree-label">{{ c.name }}</span>
+              <span class="tree-count">{{ c.member_count }}</span>
+            </a>
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+  {% include "collection_bar.html" %}
+{% endblock %}
+{% block content %}
+<div class="photo-view">
+  {% include "tag_bar.html" %}
+  {% if selected_collection %}
+    <div class="grid-header">
+      <h1>{{ selected_collection.name }}</h1>
+      <p class="muted">{{ selected_collection.member_count }} photo{{ "s" if selected_collection.member_count != 1 else "" }} in this collection.</p>
+    </div>
+  {% endif %}
+  {% if grid %}
+    {% include "grid.html" %}
+  {% elif selected_collection %}
+    {{ states.empty_state(selected_collection.name, "No photos to display in this collection.") }}
+  {% elif collection_error %}
+    {{ states.error_banner("Unable to render the collection.", collection_error) }}
+  {% else %}
+    {{ states.empty_state("No selection", "Select a collection to view its photos.") }}
+  {% endif %}
+</div>
+{% endblock %}

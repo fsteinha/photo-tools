@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Photo Tools{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">📷 Photo Tools</span>
+    {% if profiles %}
+      <form method="get" action="{{ url_for('routes.tree_page') }}">
+        <label for="profile-select" class="muted" style="display:inline;margin:0;">Profile</label>
+        <select id="profile-select" name="profile" onchange="this.form.submit()">
+          {% for p in profiles %}
+            <option value="{{ p.id }}" {% if p.id == selected_profile %}selected{% endif %}>{{ p.display_name }}</option>
+          {% endfor %}
+        </select>
+      </form>
+    {% endif %}
+    <span class="spacer"></span>
+    {% block topbar_actions %}{% endblock %}
+    {% if current_username %}
+      <span class="muted" style="white-space:nowrap;">👤 {{ current_username }}</span>
+    {% endif %}
+    <form method="post" action="{{ url_for('auth.logout') }}" style="margin:0;">
+      <button class="btn" type="submit" style="background:none;border:none;color:var(--muted);padding:0;cursor:pointer;">Sign out</button>
+    </form>
+  </header>
+  <div class="shell">
+    <aside class="left-nav">
+      <nav>
+        <a class="nav-link{% if active_view == 'tree' %} active{% endif %}" href="{{ url_for('routes.tree_page', profile=selected_profile) }}">🗂️ Photo tree</a>
+        <a class="nav-link{% if active_view == 'collections' %} active{% endif %}" href="{{ url_for('routes.collections_page', profile=selected_profile) }}">📚 Collections</a>
+        {% if is_administrator %}
+          <a class="nav-link{% if active_view == 'admin-profiles' %} active{% endif %}" href="{{ url_for('routes.admin_profiles_page') }}">🗄️ Profiles</a>
+          <a class="nav-link{% if active_view == 'admin-users' %} active{% endif %}" href="{{ url_for('routes.account_admin_page') }}">👤 Users</a>
+        {% endif %}
+      </nav>
+      <div class="sidebar-content">
+        {% block sidebar %}{% endblock %}
+      </div>
+    </aside>
+    <main>
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</body>
+</html>

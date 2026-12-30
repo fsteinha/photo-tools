@@ -2,11 +2,12 @@
 
 These tests drive the real CLI scripts in subprocesses against a throwaway
 workspace in ``tmp_path``, exercising the full pipeline as a user would:
-create a database, add images (with EXIF-based sorting into
+initialize CLI config, create a database, add images (with EXIF-based sorting into
 ``YYYY/YYYY-MM/``), detect and remove duplicates, and validate database
 consistency. Unlike the unit tests in this folder, every test runs the
 scripts as programs, not as in-process library calls.
 """
+import json
 import os
 import sqlite3
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import SRC, PYTHON, run_script, make_jpeg
+from conftest import SRC, PYTHON, run_script as _run_script, make_jpeg
 
 pytest.importorskip("PIL")
 
@@ -24,6 +25,17 @@ EXIF_PHOTOS = [
     ("shot_2022_01.jpg", "2022:01:01 00:00:00", "green"),
     ("shot_2024_12.jpg", "2024:12:31 23:59:59", "yellow"),
 ]
+
+
+def run_script(script, *args, cwd=None):
+    working_dir = Path(cwd or Path.cwd())
+    resolved_args = list(args)
+    for index, argument in enumerate(resolved_args[:-1]):
+        if argument in {"--config", "--dir", "--photo"}:
+            path = Path(resolved_args[index + 1])
+            if not path.is_absolute():
+                resolved_args[index + 1] = str((working_dir / path).resolve())
+    return _run_script(script, *resolved_args, cwd=cwd)
 
 
 def _make_no_exif_jpeg(path: Path) -> None:
@@ -42,6 +54,11 @@ def system_workspace(tmp_path, monkeypatch):
     for name, date, color in EXIF_PHOTOS:
         make_jpeg(photos / name, date, color)
     _make_no_exif_jpeg(photos / "no_exif.jpg")
+    (tmp_path / ".cpig_config.json").write_text(json.dumps({
+        "db_path": str(tmp_path / "cpig_database.db"),
+        "images_path": None,
+        "image_extensions": [".jpg", ".jpeg", ".png", ".bmp", ".gif"],
+    }))
     return tmp_path
 
 
@@ -53,13 +70,27 @@ def _db_rows(workspace: Path):
         conn.close()
 
 
-def test_create_db_and_add_sorts_by_exif(system_workspace):
-    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=system_workspace)
+@pytest.mark.parametrize(
+    "include_images_path",
+    [False, True],
+    ids=["legacy-key-missing", "legacy-null"],
+)
+def test_create_db_and_add_sorts_by_exif(system_workspace, include_images_path):
+    config_path = system_workspace / ".cpig_config.json"
+    config_data = {
+        "db_path": str(system_workspace / "cpig_database.db"),
+        "image_extensions": [".jpg", ".jpeg", ".png", ".bmp", ".gif"],
+    }
+    if include_images_path:
+        config_data["images_path"] = None
+    config_path.write_text(json.dumps(config_data))
+
+    r = run_script("create_db.py", "--config", str(config_path), cwd=system_workspace)
     assert r.returncode == 0, r.stdout
     assert (system_workspace / "cpig_database.db").exists()
 
     r = run_script("add_image.py", "--dir", "./photos",
-                   "--config", "./.cpig_config.json", cwd=system_workspace)
+                   "--config", str(config_path), cwd=system_workspace)
     assert r.returncode == 0, r.stdout
     assert "4 added" in r.stdout, r.stdout
     assert "1 skipped" in r.stdout, r.stdout
@@ -86,6 +117,72 @@ def test_create_db_and_add_sorts_by_exif(system_workspace):
         assert (system_workspace / rel_path).is_file(), f"missing file {rel_path}"
         year, month = folder.split("/")
         assert month == f"{year}-{int(month.split('-')[1]):02d}"
+
+
+def test_new_database_and_photo_root_cli_flow(system_workspace):
+    config_path = system_workspace / "config" / ".separate-root-config.json"
+    db_path = system_workspace / "cpig_database.db"
+    photo_root = system_workspace / "external-photos"
+    unrelated_cwd = system_workspace / "unrelated-cwd"
+    unrelated_cwd.mkdir()
+
+    result = run_script(
+        "init_cli.py",
+        "--config",
+        str(config_path),
+        "--db-path",
+        str(db_path),
+        "--images-path",
+        str(photo_root),
+        cwd=unrelated_cwd,
+    )
+    assert result.returncode == 0, result.stderr
+    assert config_path.is_file()
+    assert config_path.parent.is_dir()
+    assert photo_root.is_dir()
+    assert not db_path.exists()
+    settings = json.loads(config_path.read_text())
+    assert settings["db_path"] == str(db_path)
+    assert settings["images_path"] == str(photo_root)
+
+    result = run_script("create_db.py", "--config", str(config_path), cwd=system_workspace)
+    assert result.returncode == 0, result.stderr
+    assert db_path.is_file()
+    assert not any(photo_root.iterdir())
+
+    result = run_script(
+        "add_image.py",
+        "--dir",
+        "./photos",
+        "--config",
+        str(config_path),
+        cwd=system_workspace,
+    )
+    assert result.returncode == 0, result.stderr
+    assert photo_root.is_dir()
+    assert all(path.is_file() for path in (system_workspace / "photos").iterdir())
+
+    rows = _db_rows(system_workspace)
+    assert len(rows) == 4
+    for _, _, stored_path in rows:
+        assert not Path(stored_path).is_absolute()
+        assert (photo_root / stored_path).is_file()
+        assert not (system_workspace / stored_path).exists()
+
+    result = run_script(
+        "search_images.py",
+        "--date",
+        "2023-05-17",
+        "--config",
+        str(config_path),
+        cwd=system_workspace,
+    )
+    assert result.returncode == 0, result.stderr
+    assert str(photo_root / "2023/2023-05/2023_05_17__10_30_45.jpg") in result.stdout
+
+    result = run_script("consistence_check.py", "--config", str(config_path), cwd=system_workspace)
+    assert result.returncode == 0, result.stderr
+    assert "Database is consistent." in result.stdout
 
 
 def test_reimport_is_skipped(system_workspace):
@@ -188,3 +285,62 @@ def test_dryrun_changes_nothing(system_workspace):
     assert _db_rows(system_workspace) == []
     assert not (system_workspace / "2023").exists()
     assert not (system_workspace / "2024").exists()
+
+
+def test_search_and_set_tags_cli(system_workspace):
+    r = run_script("create_db.py", "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+
+    r = run_script("add_image.py", "--dir", "./photos", "--tags", "family,2023",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+
+    # search by exact date: only the 2023-05-17 shot
+    r = run_script("search_images.py", "--date", "2023-05-17",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "2023_05_17" in r.stdout, r.stdout
+    assert "2023_05_18" not in r.stdout, r.stdout
+
+    # search by tag
+    r = run_script("search_images.py", "--tags", "family",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "4 images found" in r.stdout, r.stdout
+
+    # set_tags by filename stem, then re-search
+    r = run_script("set_tags.py", "--name", "2023_05_18__11_00_00",
+                   "--tags", "vacation",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    r = run_script("search_images.py", "--tags", "vacation",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "2023_05_18" in r.stdout, r.stdout
+
+
+def test_add_image_aborts_on_outdated_schema(system_workspace):
+    # build a legacy (pre-1.0) database by hand
+    conn = sqlite3.connect(system_workspace / "cpig_database.db")
+    conn.execute(
+        "CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "md5_hash TEXT, image_hash TEXT, path TEXT UNIQUE)"
+    )
+    conn.commit()
+    conn.close()
+    config = system_workspace / ".cpig_config.json"
+    config.write_text(json.dumps({
+        "db_path": str(system_workspace / "cpig_database.db"),
+        "image_extensions": [".jpg"],
+    }))
+
+    r = run_script("add_image.py", "--dir", "./photos",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode != 0, r.stdout
+    assert "schema is outdated" in r.stdout.lower(), r.stdout
+
+    # repair then add works
+    r = run_script("consistence_check.py", "--repair",
+                   "--config", "./.cpig_config.json", cwd=system_workspace)
+    assert r.returncode == 0, r.stdout
+    assert "repaired" in r.stdout.lower(), r.stdout

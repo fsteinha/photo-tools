@@ -81,7 +81,7 @@ solltest du das Skript mit dem Python aus der venv aufrufen:
 ## Bekannte Einschränkungen
 
 - CLI-Tests laufen über Subprozesse. Sie tragen **keinen Coverage-Wert** zum
-  Report bei — die 0%-Werte in `src/*.py` (Skripte) sind also kein
+  Report bei — die 0%-Werte in `src/scripts/*.py` (Skripte) sind also kein
   Testversagen, sondern nur fehlende Instrumentierung. Die Bibliotheken
   (`src/lib/*.py`) werden vollständig durch die Unit-Tests gedeckt.
 - `test_db.py` prüft bewusst nur das, was stabil ist.

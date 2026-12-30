@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}User management — Photo Tools{% endblock %}
+{% block sidebar %}
+  <h1>User management</h1>
+  <p class="muted">Manage container-local Linux accounts used to sign in to Photo Tools.</p>
+{% endblock %}
+{% block content %}
+<section class="account-admin">
+  <h1>Users</h1>
+  {% if notice %}
+    <div class="notice-box" role="status">{{ notice }}</div>
+  {% endif %}
+  {% if error_message %}
+    <div class="error-box" role="alert">{{ error_message }}</div>
+  {% else %}
+    <p class="muted">Account removal keeps the user's home and collections. Profile access is managed separately.</p>
+
+    <section class="account-card" aria-labelledby="create-account-title">
+      <h2 id="create-account-title">Create account</h2>
+      <form method="post" action="{{ url_for('routes.account_admin_action', operation='create') }}" class="account-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="new-username">Username
+          <input id="new-username" name="username" type="text" autocomplete="off"
+                 pattern="[a-z_][a-z0-9_-]{0,31}" maxlength="32" required>
+        </label>
+        <label for="new-role">Role
+          <select id="new-role" name="role" required>
+            <option value="regular">Regular user</option>
+            <option value="administrator">Administrator</option>
+          </select>
+        </label>
+        <label for="new-password">Password
+          <input id="new-password" name="password" type="password" autocomplete="new-password"
+                 maxlength="4096" required>
+        </label>
+        <label for="new-password-confirmation">Confirm password
+          <input id="new-password-confirmation" name="password_confirmation" type="password"
+                 autocomplete="new-password" maxlength="4096" required>
+        </label>
+        <button type="submit">Create account</button>
+      </form>
+    </section>
+
+    <section class="account-card" aria-labelledby="managed-accounts-title">
+      <h2 id="managed-accounts-title">Managed accounts</h2>
+      {% if accounts %}
+        <div class="account-table-wrap">
+          <table class="account-table">
+            <thead>
+              <tr><th scope="col">Username</th><th scope="col">UID</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Actions</th></tr>
+            </thead>
+            <tbody>
+              {% for account in accounts %}
+                <tr>
+                  <th scope="row">{{ account.username }}</th>
+                  <td>{{ account.uid }}</td>
+                  <td>{{ "Administrator" if account.administrator else "Regular user" }}</td>
+                  <td>{{ "Active" if account.active else "Disabled" }}</td>
+                  <td>
+                    <div class="account-actions">
+                      <form method="post" action="{{ url_for('routes.account_admin_action', operation='reset-password') }}" class="account-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="username" value="{{ account.username }}">
+                        <label for="password-{{ account.uid }}">New password
+                          <input id="password-{{ account.uid }}" name="password" type="password"
+                                 autocomplete="new-password" maxlength="4096" required>
+                        </label>
+                        <label for="password-confirmation-{{ account.uid }}">Confirm password
+                          <input id="password-confirmation-{{ account.uid }}" name="password_confirmation"
+                                 type="password" autocomplete="new-password" maxlength="4096" required>
+                        </label>
+                        <button type="submit">Reset password</button>
+                      </form>
+                      <form method="post" action="{{ url_for('routes.account_admin_action', operation='set-administrator') }}" class="account-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="username" value="{{ account.username }}">
+                        <label for="role-{{ account.uid }}">Role
+                          <select id="role-{{ account.uid }}" name="role" required>
+                            <option value="regular" {% if not account.administrator %}selected{% endif %}>Regular user</option>
+                            <option value="administrator" {% if account.administrator %}selected{% endif %}>Administrator</option>
+                          </select>
+                        </label>
+                        <label class="account-confirm">
+                          <input type="checkbox" name="confirm" value="yes" required>
+                          Confirm role change
+                        </label>
+                        <button type="submit">Update role</button>
+                      </form>
+                      <form method="post" action="{{ url_for('routes.account_admin_action', operation='disable' if account.active else 'enable') }}" class="account-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="username" value="{{ account.username }}">
+                        <label class="account-confirm">
+                          <input type="checkbox" name="confirm" value="yes" required>
+                          Confirm {{ "disable" if account.active else "enable" }}
+                        </label>
+                        <button type="submit">{{ "Disable" if account.active else "Enable" }}</button>
+                      </form>
+                      <form method="post" action="{{ url_for('routes.account_admin_action', operation='remove') }}" class="account-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="username" value="{{ account.username }}">
+                        <label class="account-confirm">
+                          <input type="checkbox" name="confirm" value="yes" required>
+                          Confirm account removal
+                        </label>
+                        <button type="submit" class="danger-button">Remove account</button>
+                      </form>
+                    </div>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="muted">No managed accounts are available.</p>
+      {% endif %}
+    </section>
+  {% endif %}
+</section>
+{% endblock %}

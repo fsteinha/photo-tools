@@ -8,15 +8,27 @@ version = "0.1.0"
 description = "Photo tools CLI utilities"
 requires-python = ">=3.9"
 dependencies = [
+  "flask>=3.0",
   "argcomplete",
   "imagehash",
   "Pillow",
 ]
 
 [project.scripts]
-photo-add-image = "add_image:main"
+photo-add-image = "scripts.add_image:main"
+photo-search-images = "scripts.search_images:main"
+photo-list-images = "scripts.list_images:main"
+photo-tree = "scripts.tree_tool:main"
+photo-set-tags = "scripts.set_tags:main"
+photo-profile-tool = "scripts.profile_tool:main"
+photo-collections = "scripts.collections_tool:main"
+photo-export = "scripts.export_tool:main"
+photo-account = "websrv.account_admin:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["add_image", "consistence_check", "create_db"]
-packages = ["lib"]
+packages = ["lib", "scripts", "websrv"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+websrv = ["templates/*.html", "static/css/*.css", "static/js/*.js"]

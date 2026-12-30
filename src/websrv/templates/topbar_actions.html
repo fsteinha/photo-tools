@@ -1,0 +1,70 @@
+<div class="topbar-actions" role="group" aria-label="Photo actions">
+  {% if selected_profile %}
+    <form id="photo-search-form" class="photo-search-control" method="get"
+          action="{{ url_for('routes.tree_page') }}" role="search">
+      <input type="hidden" name="profile" value="{{ selected_profile }}">
+      {% if selected_selector %}
+        <input type="hidden" name="strategy" value="{{ strategy }}">
+        <input type="hidden" name="node" value="{{ selected_selector }}">
+      {% endif %}
+      <label class="visually-hidden" for="photo-search-date">Search by date</label>
+      <input id="photo-search-date" type="date" name="date"
+             value="{{ search_date_input|default('') }}" aria-label="Search by date">
+      <label class="visually-hidden" for="photo-search-tags">Search tags</label>
+      <input id="photo-search-tags" type="text" name="tags"
+             value="{{ search_tags_input|default('') }}"
+             placeholder="Tags (comma separated)" aria-label="Search tags">
+      <button id="photo-search-submit" class="btn" type="submit"
+              aria-label="Search photos by date or tags">Search</button>
+      {% if search_date_input|default('') or search_tags_input|default('') %}
+        <a class="search-clear" href="{{ url_for('routes.tree_page', profile=selected_profile) }}">Clear</a>
+      {% endif %}
+    </form>
+  {% endif %}
+  <form id="photo-upload-form" class="photo-upload-control"
+        action="{{ url_for('routes.upload') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="profile_id" value="{{ selected_profile }}">
+    <button id="photo-upload-trigger" type="button" aria-haspopup="dialog"
+            aria-controls="photo-upload-source-dialog" class="btn">Upload photos</button>
+    <input id="photo-upload-files" type="file" name="file" accept="image/*" multiple hidden>
+    <input id="photo-upload-folder" type="file" name="file" accept="image/*" multiple
+           webkitdirectory directory hidden>
+  </form>
+  <div id="selection-controls" class="selection-controls"{% if not grid_selected %} hidden{% endif %}>
+    {% include "tag_form.html" %}
+    {% if active_view == 'collections' and selected_collection %}
+      {% include "collection_selection_bar.html" %}
+    {% endif %}
+  </div>
+  <dialog id="photo-upload-progress-dialog" class="photo-upload-dialog"
+          aria-labelledby="photo-upload-progress-title" aria-modal="true">
+    <h2 id="photo-upload-progress-title">Upload photos</h2>
+    <p id="photo-upload-status" class="control-status" role="status" aria-live="polite"></p>
+    <progress id="photo-upload-progress" max="1" value="0" hidden></progress>
+    <details id="photo-upload-errors" class="photo-upload-errors" hidden>
+      <summary id="photo-upload-errors-summary">Show upload failures</summary>
+      <ul id="photo-upload-errors-list" role="alert"></ul>
+    </details>
+    <div class="photo-upload-dialog-actions">
+      <button id="photo-upload-close" type="button" class="btn" disabled>Close</button>
+    </div>
+  </dialog>
+  <dialog id="photo-upload-source-dialog" class="photo-upload-dialog"
+          aria-labelledby="photo-upload-source-title">
+    <h2 id="photo-upload-source-title">Choose upload source</h2>
+    <label for="photo-upload-source">Upload from</label>
+    <select id="photo-upload-source">
+      <option value="files">Selected files</option>
+      <option value="folder">Folder, including subfolders</option>
+    </select>
+    <p id="photo-upload-folder-support" class="muted" hidden>
+      Folder selection is not supported by this browser.
+    </p>
+    <div class="photo-upload-dialog-actions">
+      <button id="photo-upload-cancel" type="button" class="btn">Cancel</button>
+      <button id="photo-upload-choose" type="button">Continue</button>
+    </div>
+  </dialog>
+</div>
+<script src="{{ url_for('static', filename='js/photo-upload.js') }}" defer></script>

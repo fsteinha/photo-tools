@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Profiles — Photo Tools{% endblock %}
+{% block sidebar %}
+  <h1>Profiles</h1>
+  <p class="muted">Administrator-only. Grant or revoke access for each profile, or set up a new database.</p>
+{% endblock %}
+{% block content %}
+<section class="account-admin">
+  <h1>Profiles</h1>
+  {% if notice %}
+    <div class="notice-box" role="status">{{ notice }}</div>
+  {% endif %}
+  {% if error_message %}
+    <div class="error-box" role="alert">{{ error_message }}</div>
+  {% endif %}
+  {% if accounts_error %}
+    <div class="error-box" role="alert"><strong>Account list unavailable.</strong> {{ accounts_error }} Membership changes are disabled until this is resolved.</div>
+  {% endif %}
+
+  <p class="muted">Administrator access does not grant data access to a profile. To browse a
+  profile yourself, make sure your own account is listed in that profile's allowlist.</p>
+
+  <section class="account-card" aria-labelledby="registered-profiles-title">
+    <h2 id="registered-profiles-title">Registered profiles</h2>
+    {% if managed_profiles %}
+      {% for profile in managed_profiles %}
+        <div class="profile-card">
+          <h3>{{ profile.display_name }}</h3>
+          <p class="muted">
+            ID: {{ profile.profile_id }}<br>
+            Owner: {{ profile.owner_username or ('uid ' ~ profile.owner_uid) }}<br>
+            Catalog: {{ profile.catalog_mount_id }}:{{ profile.database_relative_path }} ·
+            Photos: {{ profile.photo_mount_id }}:{{ profile.photo_root_relative_path or '/' }}
+          </p>
+          <form method="post" action="{{ url_for('routes.admin_profile_access', profile_id=profile.profile_id) }}" class="account-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <fieldset class="profile-members">
+              <legend>Allowed accounts</legend>
+              {% if managed_accounts %}
+                {% for account in managed_accounts %}
+                  <label class="profile-member">
+                    <input type="checkbox" name="allowed_usernames" value="{{ account.username }}"
+                           {% if account.uid in profile.allowed_uids %}checked{% endif %}>
+                    {{ account.username }}{% if not account.active %} (disabled){% endif %}
+                  </label>
+                {% endfor %}
+              {% else %}
+                <p class="muted">No managed accounts exist yet. Create an account first.</p>
+              {% endif %}
+            </fieldset>
+            {% set stale = profile.allowed | rejectattr('username') | list %}
+            {% if stale %}
+              <p class="muted">Stored allowlist entries without a matching managed account
+                {% for member in stale %} uid {{ member.uid }}{% if not loop.last %},{% endif %}{% endfor %}
+                will be removed on the next update.</p>
+            {% endif %}
+            <p class="muted">Clearing all boxes revokes access for everyone, including you.</p>
+            <button type="submit"{% if accounts_error %} disabled{% endif %}>Update access</button>
+          </form>
+        </div>
+      {% endfor %}
+    {% else %}
+      <p class="muted">No profiles are registered yet. Create one below.</p>
+    {% endif %}
+  </section>
+
+  <section class="account-card" aria-labelledby="setup-profile-title">
+    <h2 id="setup-profile-title">Create or register a database</h2>
+    {% if setup_available %}
+      {% if setup_error %}
+        <div class="error-box"><strong>Setup unavailable.</strong> {{ setup_error }}</div>
+      {% endif %}
+      {% set form_action = url_for('routes.admin_profiles_setup') %}
+      {% include "_setup_form.html" %}
+    {% else %}
+      <div class="notice-box">{{ setup_error or "Profile setup is not configured in this deployment." }}</div>
+    {% endif %}
+  </section>
+</section>
+{% endblock %}

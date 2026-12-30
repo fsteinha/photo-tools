@@ -10,6 +10,7 @@ stdout (colored). Each entry carries a timestamp.
 """
 
 import logging
+import os
 import sys
 from datetime import datetime
 
@@ -98,30 +99,32 @@ class _ColoredFormatter(logging.Formatter):
 class Logger(logging.Logger, metaclass=CSingletonMeta):
     """Singleton logger deriving from :class:`logging.Logger`.
 
-    Writes every entry to stdout (colored, real-time) and to the shared log
-    file (plain, timestamped). All modules share the same instance, so every
-    log line lands in the same file.
+    Writes entries to stdout (colored, real-time) and, unless configured for
+    stderr-only container logging, to the shared plain-text log file.
     """
 
-    def __init__(self, name="photo-tools", log_file="photo-tools.log"):
+    def __init__(self, name="photo-tools", log_file=None):
         super().__init__(name)
         self.setLevel(logging.DEBUG)
         self.propagate = False
+        if log_file is None:
+            log_file = os.environ.get("PHOTO_TOOLS_LOG_FILE", "photo-tools.log")
         self.log_file = log_file
 
-        console = logging.StreamHandler(sys.stdout)
-        console.setLevel(logging.DEBUG)
-        console.setFormatter(_ColoredFormatter())
-        self.addHandler(console)
+        self.console_handler = logging.StreamHandler(sys.stdout)
+        self.console_handler.setLevel(logging.DEBUG)
+        self.console_handler.setFormatter(_ColoredFormatter())
+        self.addHandler(self.console_handler)
 
         self.file_handler = None
-        try:
-            self.file_handler = logging.FileHandler(log_file, encoding="utf-8")
-            self.file_handler.setLevel(logging.DEBUG)
-            self.file_handler.setFormatter(logging.Formatter("%(message)s"))
-            self.addHandler(self.file_handler)
-        except OSError as exc:
-            self.debug(f"Could not open log file {log_file}: {exc}")
+        if log_file != "stderr":
+            try:
+                self.file_handler = logging.FileHandler(log_file, encoding="utf-8")
+                self.file_handler.setLevel(logging.DEBUG)
+                self.file_handler.setFormatter(logging.Formatter("%(message)s"))
+                self.addHandler(self.file_handler)
+            except OSError as exc:
+                self.debug(f"Could not open log file {log_file}: {exc}")
 
     def log(self, message, severity="info", source="unknown"):
         """Log *message* as a colored entry with the given *severity*."""
@@ -137,6 +140,10 @@ class Logger(logging.Logger, metaclass=CSingletonMeta):
         )
         record.color = entry.color
         self.handle(record)
+
+    def set_console_stream(self, stream):
+        """Route console log entries to *stream*."""
+        self.console_handler.setStream(stream)
 
     def log_entry(self, entry, source=None):
         """Log a pre-built :class:`LogEntry`."""
@@ -175,6 +182,6 @@ class Logger(logging.Logger, metaclass=CSingletonMeta):
         self.log(message, severity="success", source=source)
 
 
-def get_logger(log_file="photo-tools.log"):
+def get_logger(log_file=None):
     """Return the shared singleton logger."""
     return Logger(log_file=log_file)

@@ -1,0 +1,11 @@
+<form class="collection-selection-control" method="post"
+      action="{{ url_for('routes.members_collection_form', collection_id=selected_collection.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="profile" value="{{ selected_profile }}">
+  <input type="hidden" name="return_to" value="{{ return_to | default('/collections') }}" class="js-selection-return-to">
+  <input type="hidden" name="action" value="add">
+  <input type="hidden" name="image_ids" value="{{ grid_selected|join(',') }}" class="js-selected-image-ids">
+  <button type="submit" class="btn">
+    Add selected to collection
+  </button>
+</form>
